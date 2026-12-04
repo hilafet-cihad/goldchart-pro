@@ -6,17 +6,17 @@ from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 TOKEN = os.getenv("BOT_TOKEN")
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Selam! GoldChart Pro botu çalışıyor ✅\nAltın fiyatı için /gold yaz")
+    await update.message.reply_text("Selam! Altın fiyatını öğrenmek için /altin yaz.")
 
-async def gold(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def altin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        r = requests.get("https://data-asg.goldprice.org/dbXRates/USD", timeout=10).json()
-        price = r["items"][0]["curr"]
-        await update.message.reply_text(f"💰 Ons Altın: ${price}")
+        r = requests.get("https://data-asg.goldprice.org/dbXRates/USD,TRY,EUR")
+        fiyat = r.json()["items"][0]["curr"]
+        await update.message.reply_text(f"Altın fiyatı: {fiyat}")
     except:
-        await update.message.reply_text("Şu an fiyat alınamadı, biraz sonra tekrar dene.")
+        await update.message.reply_text("Şu an fiyat alınamadı.")
 
 app = ApplicationBuilder().token(TOKEN).build()
 app.add_handler(CommandHandler("start", start))
-app.add_handler(CommandHandler("gold", gold))
+app.add_handler(CommandHandler("altin", altin))
 app.run_polling()
