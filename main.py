@@ -6,7 +6,7 @@ INTERVAL = "Min1"
 SYMBOLS = ["XAU_USDT", "XAG_USDT", "BTC_USDT", "SOL_USDT", "ETH_USDT", "DOGE_USDT", "XRP_USDT", "BNB_USDT", "LINK_USDT", "PEPE_USDT", "ADA_USDT", "AVAX_USDT", "SUI_USDT"]
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"YAK Bot calisiyor")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"YAK Bot calisiyor v123")
     def log_message(self, *args): pass
 def run_web():
     port = int(os.environ.get("PORT", 10000))
@@ -66,17 +66,24 @@ def check_symbol(symbol):
             if ph > max(po,pc) and pl < min(po,pc) and 50 < rsi_p_prev < 70:
                 st["SD"]=min(po,pc); st["SDw"]=pl; st["SA"]=True
                 st["shortDown70"]=False; st["shortFrom50"]=False; st["shortReArm"]=False; st["shortVol"]=False
+        # --- v123 IPTAL KURALI ---
+        # AL kuruluyken RSI tekrar 50 ustune cikarsa sinyal bayatlamistir, iptal et
+        if st["LA"] and rsi_now > 50:
+            st["LA"]=False; st["longUp30"]=False; st["longVol"]=False; st["longReArm"]=True
+        # SAT kuruluyken RSI tekrar 50 altina inerse sinyal bayatlamistir, iptal et
+        if st["SA"] and rsi_now < 50:
+            st["SA"]=False; st["shortDown70"]=False; st["shortVol"]=False; st["shortReArm"]=True
         if st["LA"] and cU30: st["longUp30"]=True
         if st["SA"] and cD70: st["shortDown70"]=True
         if st["LA"] and c > o and h >= st["LTw"] and c >= st["LT"] and st["longVol"] and i != st["last_bar"]:
-            send(f"🟢 YAK AL Geldi!\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['LTw']}")
+            send(f"🟢 YAK AL Geldi! v123\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['LTw']}")
             st["last_bar"]=i; st["LA"]=False; st["longUp30"]=False
         if st["SA"] and c < o and l <= st["SDw"] and c <= st["SD"] and st["shortVol"] and i != st["last_bar"]:
-            send(f"🔴 YAK SAT Geldi!\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['SDw']}")
+            send(f"🔴 YAK SAT Geldi! v123\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['SDw']}")
             st["last_bar"]=i; st["SA"]=False; st["shortDown70"]=False
     except Exception as e:
         print(symbol, "hata", e)
-send("✅ YAK Bot başladı - MEXC 1m - 13 coin")
+send("✅ YAK Bot başladı - MEXC 1m - 13 coin - v123")
 while True:
     for s in SYMBOLS:
         check_symbol(s)
