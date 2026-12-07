@@ -16,9 +16,7 @@ def send(m):
 def get_k(s):
     r=requests.get(f"https://contract.mexc.com/api/v1/contract/kline/{s}",params={"interval":"Min1","limit":200},timeout=10).json()
     d=r["data"]
-    # MEXC time alani varsa onu kullan, yoksa index kullan
-    t=d.get("time", list(range(len(d["open"]))))
-    return d["open"],d["high"],d["low"],d["close"],d["vol"],t
+    return [float(x) for x in d["open"]],[float(x) for x in d["high"]],[float(x) for x in d["low"]],[float(x) for x in d["close"]],[float(x) for x in d["vol"]],d.get("time",[])
 def rsi_w(c,p=7):
     r=[50.0]*len(c)
     if len(c)<=p: return r
@@ -32,7 +30,7 @@ def rsi_w(c,p=7):
         r[i]=100.0 if al==0 else 100-(100/(1+ag/al))
     return r
 def ns():
-    return {"lf50":False,"sf50":False,"lr":False,"sr":False,"lv":False,"sv":False,"lg":False,"sg":False,"lgv":False,"sgv":False,"LA":False,"LT":0,"LTw":0,"lu":False,"li":False,"ls50":False,"lw":False,"lgc":False,"SA":False,"SD":0,"SDw":0,"si":False,"ss50":False,"sw":False,"src":False,"l50y":False,"s50y":False,"LAY":False,"LTY":0,"LTwY":0,"luY":False,"liY":False,"lvy":False,"lry":False,"lgcY":False,"lb30y":False,"SAY":False,"SDY":0,"SDwY":0,"siY":False,"svy":False,"sry":False,"srcY":False,"sa70y":False,"nla":False,"nlb1":-1,"nll1":0,"nlv1":0,"nlb":False,"nlr":False,"nlb2":-1,"nll2":0,"nlrb":-1,"nsa":False,"nsb1":-1,"nsh1":0,"nsv1":0,"nsr":False,"nsrdy":False,"nsb2":-1,"nsh2":0,"nsrb":-1,"last_time":-1,"init":False}
+    return {"lf50":False,"sf50":False,"lr":False,"sr":False,"lv":False,"sv":False,"lg":False,"sg":False,"lgv":False,"sgv":False,"LA":False,"LT":0,"LTw":0,"lu":False,"li":False,"ls50":False,"lw":False,"lgc":False,"SA":False,"SD":0,"SDw":0,"si":False,"ss50":False,"sw":False,"src":False,"l50y":False,"s50y":False,"LAY":False,"LTY":0,"LTwY":0,"luY":False,"liY":False,"lvy":False,"lry":False,"lgcY":False,"lb30y":False,"SAY":False,"SDY":0,"SDwY":0,"siY":False,"svy":False,"sry":False,"srcY":False,"sa70y":False,"nla":False,"nlb1":-1,"nll1":0,"nlv1":0,"nlb":False,"nlr":False,"nlb2":-1,"nll2":0,"nlrb":-1,"nsa":False,"nsb1":-1,"nsh1":0,"nsv1":0,"nsr":False,"nsrdy":False,"nsb2":-1,"nsh2":0,"nsrb":-1,"last_time":-1}
 states={s:ns() for s in SYMBOLS}
 def proc(st,O,H,L,C,V,rsi,vs,i,disp,allow):
     p=i-1
@@ -150,21 +148,15 @@ def check(s):
         O,H,L,C,V,T=get_k(s);rsi=rsi_w(C,7);vs=[]
         for idx in range(len(V)):
             vs.append(sum(V[:idx+1])/len(V[:idx+1]) if idx<40 else sum(V[idx-39:idx+1])/40)
-        disp=s.replace("_USDT","")+"USDT.P";lc=len(C)-2;lc_time=T[lc]
-        if not st["init"]:
-            for idx in range(max(45,lc-100),lc): proc(st,O,H,L,C,V,rsi,vs,idx,disp,False)
-            # son kapanmis mumu da isle ama mesaj gonderme
-            proc(st,O,H,L,C,V,rsi,vs,lc,disp,False)
-            st["init"]=True;st["last_time"]=lc_time;return
-        if lc_time==st["last_time"]: return
-        # yeni mumlarin zamanina gore bul - tum listeyi tara, last_time'dan buyuk olanlari isle
-        for idx in range(len(C)-2):
-            if T[idx]<=st["last_time"]: continue
-            if idx>lc: break
-            proc(st,O,H,L,C,V,rsi,vs,idx,disp,idx==lc)
-        st["last_time"]=lc_time
+        disp=s.replace("_USDT","")+"USDT.P";lc=len(C)-2
+        # time yoksa index kullan
+        cur = T[lc] if len(T)>lc else lc
+        if cur==st["last_time"]: return
+        # SADECE son kapanmis mumu isle, state tekrar gondermeyi engeller
+        proc(st,O,H,L,C,V,rsi,vs,lc,disp,True)
+        st["last_time"]=cur
     except Exception as e: print(s,"hata",e)
-send("✅ YAK Bot başladı - MEXC 1m - ESKI + SARI + YENI - Gecmis Taramali")
+send("✅ YAK Bot başladı - MEXC 1m - ESKI + SARI + YENI")
 while True:
     for s in SYMBOLS: check(s)
     time.sleep(20)
