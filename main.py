@@ -16,7 +16,10 @@ def send(m):
 def get_k(s):
     r=requests.get(f"https://contract.mexc.com/api/v1/contract/kline/{s}",params={"interval":"Min1","limit":200},timeout=10).json()
     d=r["data"]
-    return [float(x) for x in d["open"]],[float(x) for x in d["high"]],[float(x) for x in d["low"]],[float(x) for x in d["close"]],[float(x) for x in d["vol"]],d.get("time",[])
+    O=[float(x) for x in d["open"]];Hh=[float(x) for x in d["high"]];Ll=[float(x) for x in d["low"]];Cc=[float(x) for x in d["close"]];Vv=[float(x) for x in d["vol"]]
+    T=d.get("time",[])
+    if not T or len(T)!=len(Cc): T=list(range(len(Cc)))
+    return O,Hh,Ll,Cc,Vv,T
 def rsi_w(c,p=7):
     r=[50.0]*len(c)
     if len(c)<=p: return r
@@ -30,7 +33,7 @@ def rsi_w(c,p=7):
         r[i]=100.0 if al==0 else 100-(100/(1+ag/al))
     return r
 def ns():
-    return {"lf50":False,"sf50":False,"lr":False,"sr":False,"lv":False,"sv":False,"lg":False,"sg":False,"lgv":False,"sgv":False,"LA":False,"LT":0,"LTw":0,"lu":False,"li":False,"ls50":False,"lw":False,"lgc":False,"SA":False,"SD":0,"SDw":0,"si":False,"ss50":False,"sw":False,"src":False,"l50y":False,"s50y":False,"LAY":False,"LTY":0,"LTwY":0,"luY":False,"liY":False,"lvy":False,"lry":False,"lgcY":False,"lb30y":False,"SAY":False,"SDY":0,"SDwY":0,"siY":False,"svy":False,"sry":False,"srcY":False,"sa70y":False,"nla":False,"nlb1":-1,"nll1":0,"nlv1":0,"nlb":False,"nlr":False,"nlb2":-1,"nll2":0,"nlrb":-1,"nsa":False,"nsb1":-1,"nsh1":0,"nsv1":0,"nsr":False,"nsrdy":False,"nsb2":-1,"nsh2":0,"nsrb":-1,"last_time":-1}
+    return {"lf50":False,"sf50":False,"lr":False,"sr":False,"lv":False,"sv":False,"lg":False,"sg":False,"lgv":False,"sgv":False,"LA":False,"LT":0,"LTw":0,"lu":False,"li":False,"ls50":False,"lw":False,"lgc":False,"SA":False,"SD":0,"SDw":0,"si":False,"ss50":False,"sw":False,"src":False,"l50y":False,"s50y":False,"LAY":False,"LTY":0,"LTwY":0,"luY":False,"liY":False,"lvy":False,"lry":False,"lgcY":False,"lb30y":False,"SAY":False,"SDY":0,"SDwY":0,"siY":False,"svy":False,"sry":False,"srcY":False,"sa70y":False,"nla":False,"nlb1":-1,"nll1":0,"nlv1":0,"nlb":False,"nlr":False,"nlb2":-1,"nll2":0,"nlrb":-1,"nsa":False,"nsb1":-1,"nsh1":0,"nsv1":0,"nsr":False,"nsrdy":False,"nsb2":-1,"nsh2":0,"nsrb":-1,"last_time":-1,"init":False}
 states={s:ns() for s in SYMBOLS}
 def proc(st,O,H,L,C,V,rsi,vs,i,disp,allow):
     p=i-1
@@ -93,70 +96,4 @@ def proc(st,O,H,L,C,V,rsi,vs,i,disp,allow):
     if st["LAY"] and lr: st["liY"]=True
     if st["LAY"] and rn<30 and c<o and v>vsm: st["lvy"]=True
     if st["LAY"] and rn<30 and v>vsm: st["lb30y"]=True
-    if st["LAY"] and st["liY"] and lr and c>o and (v>vsm or (dbl(i) and v<=vsm)): st["lgcY"]=True
-    if st["LAY"] and rn>80: st["LAY"]=False;st["lvy"]=False;st["lry"]=True
-    if st["LAY"] and st["liY"] and ((c<o and dbl(i)) or (c<o and sng(i) and iv(i))): st["LAY"]=False;st["luY"]=False;st["liY"]=False;st["lvy"]=False;st["lry"]=True
-    if st["LAY"] and h>=st["LTwY"] and c<st["LTY"]: st["LAY"]=False;st["luY"]=False;st["liY"]=False;st["lvy"]=False;st["lry"]=True
-    if st["LAY"] and c>=st["LTY"] and not plcy: st["LAY"]=False;st["luY"]=False;st["liY"]=False;st["lvy"]=False;st["lry"]=True;st["lgcY"]=False
-    if cU70 and st["s50y"] and sng(p) and sup(p) and not iv(p) and 50<rpp<70:
-        st["SDY"]=min(po,pc);st["SDwY"]=pl;st["SAY"]=True;st["svy"]=False;st["sry"]=False;st["siY"]=False;st["srcY"]=False;st["sa70y"]=False
-    if st["SAY"] and sr: st["siY"]=True
-    if st["SAY"] and rn>70 and c>o and v>vsm: st["svy"]=True
-    if st["SAY"] and rn>70 and v>vsm: st["sa70y"]=True
-    if st["SAY"] and st["siY"] and sr and c<o and (v>vsm or (dbl(i) and v<=vsm)): st["srcY"]=True
-    if st["SAY"] and rn<20: st["SAY"]=False;st["svy"]=False;st["sry"]=True
-    if st["SAY"] and st["siY"] and ((c>o and dbl(i)) or (c>o and sng(i) and iv(i))): st["SAY"]=False;st["siY"]=False;st["svy"]=False;st["sry"]=True
-    if st["SAY"] and l<=st["SDwY"] and c>st["SDY"]: st["SAY"]=False;st["siY"]=False;st["svy"]=False;st["sry"]=True
-    if st["SAY"] and c<=st["SDY"] and not pscy: st["SAY"]=False;st["siY"]=False;st["svy"]=False;st["sry"]=True;st["srcY"]=False
-    if allow and st["LAY"] and c>o and c>=st["LTY"] and st["lvy"] and st["lb30y"] and plcy:
-        send(f"🟡 YAK AL SARI Geldi!\n{disp} 1m\nFiyat: {c}\nKırılan Seviye: {st['LTwY']}");st["LAY"]=False;st["lvy"]=False
-    if allow and st["SAY"] and c<o and c<=st["SDY"] and st["svy"] and st["sa70y"] and pscy:
-        send(f"🟡 YAK SAT SARI Geldi!\n{disp} 1m\nFiyat: {c}\nKırılan Seviye: {st['SDwY']}");st["SAY"]=False;st["svy"]=False
-    if not st["nla"] and not st["nlr"]:
-        if c<o and sng(i) and iv(i): st["nla"]=True;st["nlb1"]=i;st["nll1"]=l;st["nlv1"]=v;st["nlb"]=False
-    if st["nla"] and not st["nlr"] and i>st["nlb1"]:
-        if i-st["nlb1"]>20: st["nla"]=False
-        else:
-            m2=c<o and dbl(i) and iv(i) and st["nlb"] and l>st["nll1"] and v<st["nlv1"]
-            if m2: st["nlr"]=True;st["nlb2"]=i;st["nll2"]=l;st["nlrb"]=i;st["nla"]=False
-            else:
-                if c<o and iv(i): st["nla"]=False
-                elif c>o and dbl(i) and not iv(i): st["nlb"]=True
-    if st["nlr"] and i>st["nlrb"]:
-        if c<o and iv(i): st["nlr"]=False
-        elif c>o and iv(i):
-            if allow: send(f"🔵 YENI LONG Geldi!\n{disp} 1m\nFiyat: {c}\nMum1 Dibi: {st['nll1']} | Mum2 Dibi: {st['nll2']}")
-            st["nlr"]=False
-    if not st["nsa"] and not st["nsrdy"]:
-        if c>o and sng(i) and iv(i): st["nsa"]=True;st["nsb1"]=i;st["nsh1"]=h;st["nsv1"]=v;st["nsr"]=False
-    if st["nsa"] and not st["nsrdy"] and i>st["nsb1"]:
-        if i-st["nsb1"]>20: st["nsa"]=False
-        else:
-            m2s=c>o and dbl(i) and iv(i) and st["nsr"] and h<st["nsh1"] and v>st["nsv1"]
-            if m2s: st["nsrdy"]=True;st["nsb2"]=i;st["nsh2"]=h;st["nsrb"]=i;st["nsa"]=False
-            else:
-                if c>o and iv(i): st["nsa"]=False
-                elif c<o and dbl(i) and not iv(i): st["nsr"]=True
-    if st["nsrdy"] and i>st["nsrb"]:
-        if c>o and iv(i): st["nsrdy"]=False
-        elif c<o and iv(i):
-            if allow: send(f"🔵 YENI SHORT Geldi!\n{disp} 1m\nFiyat: {c}\nMum1 Tepesi: {st['nsh1']} | Mum2 Tepesi: {st['nsh2']}")
-            st["nsrdy"]=False
-def check(s):
-    st=states[s]
-    try:
-        O,H,L,C,V,T=get_k(s);rsi=rsi_w(C,7);vs=[]
-        for idx in range(len(V)):
-            vs.append(sum(V[:idx+1])/len(V[:idx+1]) if idx<40 else sum(V[idx-39:idx+1])/40)
-        disp=s.replace("_USDT","")+"USDT.P";lc=len(C)-2
-        # time yoksa index kullan
-        cur = T[lc] if len(T)>lc else lc
-        if cur==st["last_time"]: return
-        # SADECE son kapanmis mumu isle, state tekrar gondermeyi engeller
-        proc(st,O,H,L,C,V,rsi,vs,lc,disp,True)
-        st["last_time"]=cur
-    except Exception as e: print(s,"hata",e)
-send("✅ YAK Bot başladı - MEXC 1m - ESKI + SARI + YENI")
-while True:
-    for s in SYMBOLS: check(s)
-    time.sleep(20)
+    if st["LAY"] and st["liY"] and lr and c>o and (v>vsm or (dbl(i) and
