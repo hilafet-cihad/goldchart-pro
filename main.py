@@ -24,15 +24,13 @@ def get_klines(symbol, interval="Min1", limit=200):
     url = f"https://contract.mexc.com/api/v1/contract/kline/{symbol}"
     r = requests.get(url, params={"interval": interval, "limit": limit}, timeout=10).json()
     d = r["data"]
+    # MEXC: open, high, low, close, vol + time varsa time de gelir, ilk 5'i aliyoruz
     return d["open"], d["high"], d["low"], d["close"], d["vol"]
 
 # ============ PIVOT - AYNEN, SADECE HESAP, SINYALE KARISMAZ ============
-# Pine'daki ile ayni: Fibonacci, 1 dakika grafikte Gunluk (D)
-# PP = (H+L+C)/3, R1 = PP + 0.382*(H-L) vb.
 def get_pivot(symbol):
     try:
         o,h,l,c,v = get_klines(symbol, interval="Day1", limit=5)
-        # Son tamamlanmis gun = sondan 2. mum (son mum bugun, henuz kapanmadi)
         pH = float(h[-2]); pL = float(l[-2]); pC = float(c[-2])
         pp = (pH + pL + pC) / 3
         rng = pH - pL
@@ -68,6 +66,7 @@ for s in SYMBOLS:
         "LA_Y":False,"LT_Y":0,"LTw_Y":0,"longUp30_Y":False,"longInRange_Y":False,"longYellowVolSeen_Y":False,"longYellowReArm_Y":False,"longYellowGreenConfirm_Y":False,"longYellowBelow30Vol_Y":False,
         "SA_Y":False,"SD_Y":0,"SDw_Y":0,"shortInRange_Y":False,"shortYellowVolSeen_Y":False,"shortYellowReArm_Y":False,"shortYellowRedConfirm_Y":False,"shortYellowAbove70Vol_Y":False,
         "last_bar":-1,"last_bar_Y":-1,
+        "last_closed_idx":-1,
     }
 
 def crossover(a_prev,a_now,level): return a_prev is not None and a_now is not None and a_prev<=level and a_now>level
@@ -77,13 +76,23 @@ def check_symbol(symbol):
     st=states[symbol]
     try:
         opens,highs,lows,closes,vols=get_klines(symbol)
-        opens=[float(x) for x in opens]; highs=[float(x) for x in highs]; lows=[float(x) for x in lows]; closes=[float(x) for x in closes]; vols=[float(x) for x in vols]
+        # DÜZELTME: Son mum henüz kapanmamış, onu hesaba katma - Pine gibi sadece kapanmış mumlar
+        # MEXC son mumu açık veriyor, o yüzden son 1 mumu atıyoruz
+        opens_c = opens[:-1]; highs_c = highs[:-1]; lows_c = lows[:-1]; closes_c = closes[:-1]; vols_c = vols[:-1]
+        opens=[float(x) for x in opens_c]; highs=[float(x) for x in highs_c]; lows=[float(x) for x in lows_c]; closes=[float(x) for x in closes_c]; vols=[float(x) for x in vols_c]
+        # Aynı kapanmış mumu 2 kere işleme - Pine mum kapanınca 1 kere bakar
+        cur_closed_idx = len(closes)-1  # kapanmış mum sayısı = sinyal için benzersiz id
+        if cur_closed_idx == st["last_closed_idx"]:
+            return
+        st["last_closed_idx"] = cur_closed_idx
+
         rsi=calc_rsi(closes,7)
-        i=len(closes)-2; p=i-1
+        i=len(closes)-1; p=i-1  # artık i = son kapanmış mum
         if i<50: return
         rsi_now=rsi[i]; rsi_prev=rsi[i-1]
-        vSma=sum(vols[i-40:i])/40
-        vSma_prev=sum(vols[p-40:p])/40
+        # DÜZELTME: vSma Pine gibi o mum dahil 40 mum
+        vSma=sum(vols[i-39:i+1])/40
+        vSma_prev=sum(vols[p-39:p+1])/40
         o,h,l,c,v=opens[i],highs[i],lows[i],closes[i],vols[i]
         po,ph,pl,pc=opens[p],highs[p],lows[p],closes[p]
         pv=vols[p]
@@ -111,7 +120,6 @@ def check_symbol(symbol):
         prevShortConfirm_Y=st["shortYellowRedConfirm_Y"]
         longRange=30<rsi_now<80
         shortRange=20<rsi_now<70
-        # Pivot hesaplanir ama sinyale karismaz - Pine'daki gibi sadece seviye
         _pivot = get_pivot(symbol)
 
         if rsi_now<30 and c<o and v>vSma: st["longVol"]=True
@@ -147,7 +155,6 @@ def check_symbol(symbol):
         if not st["LA"]: st["longSeen50"]=False; st["longWatch"]=False
         if st["LA"] and st["longInRange"] and (isRedDouble or (isRedSingle and isVol)):
             st["LA"]=False; st["longUp30"]=False; st["longInRange"]=False; st["longReArm"]=True
-        # Onaysiz kiran mum iptali - ESKI LONG
         if st["LA"] and h>=st["LTw"] and c>=st["LT"] and not prevLongConfirm:
             st["LA"]=False; st["longUp30"]=False; st["longInRange"]=False; st["longReArm"]=True; st["longGreenConfirm"]=False
 
@@ -166,11 +173,9 @@ def check_symbol(symbol):
         if not st["SA"]: st["shortSeen50"]=False; st["shortWatch"]=False
         if st["SA"] and st["shortInRange"] and (isGreenDouble or (isGreenSingle and isVol)):
             st["SA"]=False; st["shortInRange"]=False; st["shortReArm"]=True
-        # Onaysiz kiran mum iptali - ESKI SHORT
         if st["SA"] and l<=st["SDw"] and c<=st["SD"] and not prevShortConfirm:
             st["SA"]=False; st["shortInRange"]=False; st["shortReArm"]=True; st["shortRedConfirm"]=False
 
-        # ESKI KIRAN MUM - Telegram mesaji
         if st["LA"] and c>o and h>=st["LTw"] and c>=st["LT"] and st["longVol"] and prevLongConfirm and i!=st["last_bar"]:
             send(f"🟢 YAK AL Geldi!\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['LTw']}")
             st["last_bar"]=i; st["LA"]=False; st["longUp30"]=False; st["longInRange"]=False
@@ -192,7 +197,6 @@ def check_symbol(symbol):
             st["LA_Y"]=False; st["longUp30_Y"]=False; st["longInRange_Y"]=False; st["longYellowVolSeen_Y"]=False; st["longYellowReArm_Y"]=True
         if st["LA_Y"] and h>=st["LTw_Y"] and c<st["LT_Y"]:
             st["LA_Y"]=False; st["longUp30_Y"]=False; st["longInRange_Y"]=False; st["longYellowVolSeen_Y"]=False; st["longYellowReArm_Y"]=True
-        # Onaysiz kiran mum iptali - SARI LONG
         if st["LA_Y"] and c>=st["LT_Y"] and not prevLongConfirm_Y:
             st["LA_Y"]=False; st["longUp30_Y"]=False; st["longInRange_Y"]=False; st["longYellowVolSeen_Y"]=False; st["longYellowReArm_Y"]=True; st["longYellowGreenConfirm_Y"]=False
 
@@ -209,11 +213,9 @@ def check_symbol(symbol):
             st["SA_Y"]=False; st["shortInRange_Y"]=False; st["shortYellowVolSeen_Y"]=False; st["shortYellowReArm_Y"]=True
         if st["SA_Y"] and l<=st["SDw_Y"] and c>st["SD_Y"]:
             st["SA_Y"]=False; st["shortInRange_Y"]=False; st["shortYellowVolSeen_Y"]=False; st["shortYellowReArm_Y"]=True
-        # Onaysiz kiran mum iptali - SARI SHORT
         if st["SA_Y"] and c<=st["SD_Y"] and not prevShortConfirm_Y:
             st["SA_Y"]=False; st["shortInRange_Y"]=False; st["shortYellowVolSeen_Y"]=False; st["shortYellowReArm_Y"]=True; st["shortYellowRedConfirm_Y"]=False
 
-        # SARI KIRAN MUM - Telegram mesaji
         if st["LA_Y"] and c>o and c>=st["LT_Y"] and st["longYellowVolSeen_Y"] and st["longYellowBelow30Vol_Y"] and prevLongConfirm_Y and i!=st["last_bar_Y"]:
             send(f"🟢 YAK AL SARI Geldi!\n{display} 1m\nFiyat: {c}\nKırılan Seviye: {st['LTw_Y']}")
             st["last_bar_Y"]=i; st["LA_Y"]=False; st["longYellowVolSeen_Y"]=False
