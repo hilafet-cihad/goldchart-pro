@@ -155,7 +155,9 @@ def do_send(st, key, msg, send):
     send_tg(msg)
 
 def bar_key(ha, idx):
-    return str(int(ha["time"].iloc[idx]))def process_bar(ha, idx, st, sym, send=True):
+    return str(int(ha["time"].iloc[idx]))
+    
+    def process_bar(ha, idx, st, sym, send=True):
     if idx < 2:
         return
     row = ha.iloc[idx]
