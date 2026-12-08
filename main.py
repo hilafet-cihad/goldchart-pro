@@ -5,10 +5,10 @@ import numpy as np
 
 app = Flask(__name__)
 
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+# KEY ne olursa olsun bulsun diye - ezber yok, hepsi denenecek
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "") or os.environ.get("BOT_TOKEN", "") or os.environ.get("TOKEN", "") or os.environ.get("TELEGRAM_API_TOKEN", "")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") or os.environ.get("CHAT_ID", "") or os.environ.get("TELEGRAM_CHATID", "") or os.environ.get("CHATID", "")
 
-# MEXC 1m, Heikin Ashi
 SYMBOLS = ["BTCUSDT","ETHUSDT","SOLUSDT","NEARUSDT","SUIUSDT","XRPUSDT","DOGEUSDT","ADAUSDT","AVAXUSDT","LINKUSDT","LTCUSDT","DOTUSDT","TRXUSDT"]
 
 def send_tg(msg):
@@ -54,7 +54,6 @@ def rsi_calc(close, length=7):
     rs = gain / loss.replace(0, np.nan)
     return 100 - (100 / (1 + rs))
 
-# Her coin icin state - v123 aynisi
 class State:
     def __init__(self):
         self.longFrom50=False; self.shortFrom50=False
@@ -67,7 +66,6 @@ class State:
         self.longWatch=False; self.longGreenConfirm=False
         self.SA=False; self.SD=None; self.SDw=None; self.SDbar=None
         self.shortInRange=False; self.shortSeen50=False; self.shortWatch=False; self.shortRedConfirm=False
-        # SARI
         self.long50AfterOk_Y=False; self.short50AfterOk_Y=False
         self.LA_Y=False; self.LT_Y=None; self.LTw_Y=None
         self.longUp30_Y=False; self.longInRange_Y=False
@@ -76,7 +74,6 @@ class State:
         self.SA_Y=False; self.SD_Y=None; self.SDw_Y=None
         self.shortInRange_Y=False; self.shortYellowVolSeen_Y=False
         self.shortYellowReArm_Y=False; self.shortYellowRedConfirm_Y=False; self.shortYellowAbove70Vol_Y=False
-        # YENI SISTEM LONG/SHORT
         self.newLongArmed=False; self.newLongBar1=None; self.newLongLow1=None; self.newLongVol1=None
         self.newLongHasBlue=False; self.newLongReady=False; self.newLongBar2=None; self.newLongLow2=None; self.newLongReadyBar=None
         self.newShortArmed=False; self.newShortBar1=None; self.newShortHigh1=None; self.newShortVol1=None
@@ -93,7 +90,6 @@ def check_symbol(sym):
     ha = heikin_ashi(df)
     ha["rsi"] = rsi_calc(ha["close"], 7)
     ha["vSma"] = ha["volume"].rolling(40).mean()
-    # Sadece son kapali mumda bak - son mum henuz kapanmadi, bir onceki kapali
     i = len(ha) - 2
     if i < 5:
         return
@@ -101,8 +97,6 @@ def check_symbol(sym):
     bar = int(ha["time"].iloc[i])
     if bar == st.last_bar:
         return
-    # Bir onceki barin kapanisini bekle, sinyal sadece kapali mumda
-    # State guncelleme icin son 2 mumu isle
     for idx in [i-1, i]:
         process_bar(ha, idx, st, sym)
     st.last_bar = bar
@@ -126,7 +120,6 @@ def process_bar(ha, idx, st, sym):
     prevVol = float(prev["volume"]) > float(prev["vSma"]) if not pd.isna(prev["vSma"]) else False
     prevDouble = is_double(prev); prevSingle = is_single(prev)
     prevSingleDown = is_single_down(prev); prevSingleUp = is_single_up(prev)
-    # Crossover / crossunder - onceki muma gore
     rsi_prev2 = float(ha.iloc[idx-2]["rsi"]) if idx >= 2 else rsi
     cU30 = rsi_prev2 <= 30 and rsi > 30
     cD30 = rsi_prev2 >= 30 and rsi < 30
@@ -134,16 +127,12 @@ def process_bar(ha, idx, st, sym):
     cD50 = rsi_prev2 >= 50 and rsi < 50
     cU70 = rsi_prev2 <= 70 and rsi > 70
     cD70 = rsi_prev2 >= 70 and rsi < 70
-    # Onceki mumun degerleri ile cD30 / cU70 kontrolu icin Pine'daki gibi
-    # Pine'da cD30 bu mumda oluyor, prevDouble bir onceki mum
-    # Burada ayni mantik: bu mumda RSI 30 altina dustuyse ve onceki mum cift fitilli ise LA kur
     longRange = 30 < rsi < 80
     shortRange = 20 < rsi < 70
     prevLongConfirm = st.longGreenConfirm
     prevShortConfirm = st.shortRedConfirm
     prevLongConfirm_Y = st.longYellowGreenConfirm_Y
     prevShortConfirm_Y = st.shortYellowRedConfirm_Y
-
     if rsi < 30 and row["close"] < row["open"] and isVol:
         st.longVol = True
     if rsi > 70 and row["close"] > row["open"] and isVol:
@@ -166,8 +155,6 @@ def process_bar(ha, idx, st, sym):
         st.long50AfterOk_Y = is_single(row) and (vol <= vSma)
     if cU50:
         st.short50AfterOk_Y = is_single(row) and (vol <= vSma)
-
-    # --- AL kurulum ---
     if cD30 and (st.longFrom50 or st.longReArm) and st.longGate and prevDouble and 30 < rsi_prev < 50 and (not st.longGateWasVol or prevVol == False):
         st.LT = max(float(prev["open"]), float(prev["close"])); st.LTw = float(prev["high"]); st.LTbar = idx-1
         st.LA = True; st.longUp30=False; st.longInRange=False; st.longFrom50=False; st.longReArm=False; st.longVol=False; st.longGreenConfirm=False
@@ -195,8 +182,6 @@ def process_bar(ha, idx, st, sym):
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True
     if st.LA and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and not prevLongConfirm:
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True; st.longGreenConfirm=False
-
-    # --- SAT kurulum ---
     if cU70 and (st.shortFrom50 or st.shortReArm) and st.shortGate and prevDouble and 50 < rsi_prev < 70 and (not st.shortGateWasVol or prevVol == False):
         st.SD = min(float(prev["open"]), float(prev["close"])); st.SDw = float(prev["low"]); st.SDbar = idx-1
         st.SA=True; st.shortInRange=False; st.shortFrom50=False; st.shortReArm=False; st.shortVol=False; st.shortRedConfirm=False
@@ -222,23 +207,18 @@ def process_bar(ha, idx, st, sym):
         st.SA=False; st.shortInRange=False; st.shortReArm=True
     if st.SA and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and not prevShortConfirm:
         st.SA=False; st.shortInRange=False; st.shortReArm=True; st.shortRedConfirm=False
-
-    # --- AL tetik ---
     if st.LA and row["close"] > row["open"] and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and st.longVol and prevLongConfirm:
         key = f"AL-{bar_key(ha, idx)}"
         if key not in st.sent:
             st.sent.add(key)
             send_tg(f"YAK AL Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.LA=False; st.longUp30=False; st.longInRange=False
-    # --- SAT tetik ---
     if st.SA and row["close"] < row["open"] and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and st.shortVol and prevShortConfirm:
         key = f"SAT-{bar_key(ha, idx)}"
         if key not in st.sent:
             st.sent.add(key)
             send_tg(f"YAK SAT Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.SA=False; st.shortInRange=False
-
-    # --- SARI AL kurulum ---
     if cD30 and st.long50AfterOk_Y and prevSingle and prevSingleDown and prevVol == False and 30 < rsi_prev < 50:
         st.LT_Y = max(float(prev["open"]), float(prev["close"])); st.LTw_Y = float(prev["high"])
         st.LA_Y=True; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowGreenConfirm_Y=False; st.longYellowBelow30Vol_Y=False
@@ -260,8 +240,6 @@ def process_bar(ha, idx, st, sym):
         st.LA_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True
     if st.LA_Y and float(row["close"]) >= (st.LT_Y or -999999) and not prevLongConfirm_Y:
         st.LA_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True; st.longYellowGreenConfirm_Y=False
-
-    # --- SARI SAT kurulum ---
     if cU70 and st.short50AfterOk_Y and prevSingle and prevSingleUp and prevVol == False and 50 < rsi_prev < 70:
         st.SD_Y = min(float(prev["open"]), float(prev["close"])); st.SDw_Y = float(prev["low"])
         st.SA_Y=True; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=False; st.shortInRange_Y=False; st.shortYellowRedConfirm_Y=False; st.shortYellowAbove70Vol_Y=False
@@ -281,8 +259,6 @@ def process_bar(ha, idx, st, sym):
         st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True
     if st.SA_Y and float(row["close"]) <= (st.SD_Y or 999999) and not prevShortConfirm_Y:
         st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True; st.shortYellowRedConfirm_Y=False
-
-    # --- SARI tetik ---
     if st.LA_Y and row["close"] > row["open"] and float(row["close"]) >= (st.LT_Y or -999999) and st.longYellowVolSeen_Y and st.longYellowBelow30Vol_Y and prevLongConfirm_Y:
         key = f"ALSARI-{bar_key(ha, idx)}"
         if key not in st.sent:
@@ -293,8 +269,6 @@ def process_bar(ha, idx, st, sym):
         if key not in st.sent:
             st.sent.add(key); send_tg(f"YAK SAT SARI Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.SA_Y=False; st.shortYellowVolSeen_Y=False
-
-    # --- YENI SISTEM LONG ---
     if not st.newLongArmed and not st.newLongReady:
         if row["close"] < row["open"] and is_single(row) and isVol:
             st.newLongArmed=True; st.newLongBar1=idx; st.newLongLow1=float(row["low"]); st.newLongVol1=vol; st.newLongHasBlue=False
@@ -319,8 +293,6 @@ def process_bar(ha, idx, st, sym):
             if key not in st.sent:
                 st.sent.add(key); send_tg(f"YAK LONG Geldi! {sym} Fiyat: {row['close']:.4f}")
             st.newLongReady=False
-
-    # --- YENI SISTEM SHORT ---
     if not st.newShortArmed and not st.newShortReady:
         if row["close"] > row["open"] and is_single(row) and isVol:
             st.newShortArmed=True; st.newShortBar1=idx; st.newShortHigh1=float(row["high"]); st.newShortVol1=vol; st.newShortHasRed=False
