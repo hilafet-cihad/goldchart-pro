@@ -5,7 +5,6 @@ import numpy as np
 
 app = Flask(__name__)
 
-# KEY ne olursa olsun bulsun diye - ezber yok, hepsi denenecek
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "") or os.environ.get("BOT_TOKEN", "") or os.environ.get("TOKEN", "") or os.environ.get("TELEGRAM_API_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") or os.environ.get("CHAT_ID", "") or os.environ.get("TELEGRAM_CHATID", "") or os.environ.get("CHATID", "")
 
@@ -61,10 +60,10 @@ class State:
         self.longVol=False; self.shortVol=False
         self.longGate=False; self.shortGate=False
         self.longGateWasVol=False; self.shortGateWasVol=False
-        self.LA=False; self.LT=None; self.LTw=None; self.LTbar=None
+        self.LA=False; self.LT=None; self.LTw=None
         self.longUp30=False; self.longInRange=False; self.longSeen50=False
         self.longWatch=False; self.longGreenConfirm=False
-        self.SA=False; self.SD=None; self.SDw=None; self.SDbar=None
+        self.SA=False; self.SD=None; self.SDw=None
         self.shortInRange=False; self.shortSeen50=False; self.shortWatch=False; self.shortRedConfirm=False
         self.long50AfterOk_Y=False; self.short50AfterOk_Y=False
         self.LA_Y=False; self.LT_Y=None; self.LTw_Y=None
@@ -80,6 +79,7 @@ class State:
         self.newShortHasRed=False; self.newShortReady=False; self.newShortBar2=None; self.newShortHigh2=None; self.newShortReadyBar=None
         self.last_bar=-1
         self.sent=set()
+        self.built=False
 
 STATES = {s: State() for s in SYMBOLS}
 
@@ -90,15 +90,23 @@ def check_symbol(sym):
     ha = heikin_ashi(df)
     ha["rsi"] = rsi_calc(ha["close"], 7)
     ha["vSma"] = ha["volume"].rolling(40).mean()
+    st = STATES[sym]
+    # ILK ACILISTA: 300 mumun hepsini isle, sinyal atma, sadece hafizayi doldur
+    if not st.built:
+        for idx in range(2, len(ha)-1):
+            process_bar(ha, idx, st, sym, send=False)
+        st.built = True
+        st.last_bar = int(ha["time"].iloc[len(ha)-2])
+        st.sent.clear()
+        return
     i = len(ha) - 2
     if i < 5:
         return
-    st = STATES[sym]
     bar = int(ha["time"].iloc[i])
     if bar == st.last_bar:
         return
-    for idx in [i-1, i]:
-        process_bar(ha, idx, st, sym)
+    # Yeni mum geldi, sadece onu isle, sinyal at
+    process_bar(ha, i, st, sym, send=True)
     st.last_bar = bar
 
 def is_double(row):
@@ -110,7 +118,15 @@ def is_single_down(row):
 def is_single_up(row):
     return row["high"] > max(row["open"], row["close"]) and not (row["low"] < min(row["open"], row["close"]))
 
-def process_bar(ha, idx, st, sym):
+def do_send(st, key, msg, send):
+    if not send:
+        return
+    if key in st.sent:
+        return
+    st.sent.add(key)
+    send_tg(msg)
+
+def process_bar(ha, idx, st, sym, send=True):
     if idx < 2:
         return
     row = ha.iloc[idx]; prev = ha.iloc[idx-1]
@@ -156,7 +172,7 @@ def process_bar(ha, idx, st, sym):
     if cU50:
         st.short50AfterOk_Y = is_single(row) and (vol <= vSma)
     if cD30 and (st.longFrom50 or st.longReArm) and st.longGate and prevDouble and 30 < rsi_prev < 50 and (not st.longGateWasVol or prevVol == False):
-        st.LT = max(float(prev["open"]), float(prev["close"])); st.LTw = float(prev["high"]); st.LTbar = idx-1
+        st.LT = max(float(prev["open"]), float(prev["close"])); st.LTw = float(prev["high"])
         st.LA = True; st.longUp30=False; st.longInRange=False; st.longFrom50=False; st.longReArm=False; st.longVol=False; st.longGreenConfirm=False
     if st.LA and cU30:
         st.longUp30 = True
@@ -183,7 +199,7 @@ def process_bar(ha, idx, st, sym):
     if st.LA and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and not prevLongConfirm:
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True; st.longGreenConfirm=False
     if cU70 and (st.shortFrom50 or st.shortReArm) and st.shortGate and prevDouble and 50 < rsi_prev < 70 and (not st.shortGateWasVol or prevVol == False):
-        st.SD = min(float(prev["open"]), float(prev["close"])); st.SDw = float(prev["low"]); st.SDbar = idx-1
+        st.SD = min(float(prev["open"]), float(prev["close"])); st.SDw = float(prev["low"])
         st.SA=True; st.shortInRange=False; st.shortFrom50=False; st.shortReArm=False; st.shortVol=False; st.shortRedConfirm=False
     if st.SA and shortRange:
         st.shortInRange = True
@@ -208,16 +224,10 @@ def process_bar(ha, idx, st, sym):
     if st.SA and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and not prevShortConfirm:
         st.SA=False; st.shortInRange=False; st.shortReArm=True; st.shortRedConfirm=False
     if st.LA and row["close"] > row["open"] and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and st.longVol and prevLongConfirm:
-        key = f"AL-{bar_key(ha, idx)}"
-        if key not in st.sent:
-            st.sent.add(key)
-            send_tg(f"YAK AL Geldi! {sym} Fiyat: {row['close']:.4f}")
+        do_send(st, f"AL-{bar_key(ha, idx)}", f"YAK AL Geldi! {sym} Fiyat: {row['close']:.4f}", send)
         st.LA=False; st.longUp30=False; st.longInRange=False
     if st.SA and row["close"] < row["open"] and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and st.shortVol and prevShortConfirm:
-        key = f"SAT-{bar_key(ha, idx)}"
-        if key not in st.sent:
-            st.sent.add(key)
-            send_tg(f"YAK SAT Geldi! {sym} Fiyat: {row['close']:.4f}")
+        do_send(st, f"SAT-{bar_key(ha, idx)}", f"YAK SAT Geldi! {sym} Fiyat: {row['close']:.4f}", send)
         st.SA=False; st.shortInRange=False
     if cD30 and st.long50AfterOk_Y and prevSingle and prevSingleDown and prevVol == False and 30 < rsi_prev < 50:
         st.LT_Y = max(float(prev["open"]), float(prev["close"])); st.LTw_Y = float(prev["high"])
@@ -260,14 +270,10 @@ def process_bar(ha, idx, st, sym):
     if st.SA_Y and float(row["close"]) <= (st.SD_Y or 999999) and not prevShortConfirm_Y:
         st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True; st.shortYellowRedConfirm_Y=False
     if st.LA_Y and row["close"] > row["open"] and float(row["close"]) >= (st.LT_Y or -999999) and st.longYellowVolSeen_Y and st.longYellowBelow30Vol_Y and prevLongConfirm_Y:
-        key = f"ALSARI-{bar_key(ha, idx)}"
-        if key not in st.sent:
-            st.sent.add(key); send_tg(f"YAK AL SARI Geldi! {sym} Fiyat: {row['close']:.4f}")
+        do_send(st, f"ALSARI-{bar_key(ha, idx)}", f"YAK AL SARI Geldi! {sym} Fiyat: {row['close']:.4f}", send)
         st.LA_Y=False; st.longYellowVolSeen_Y=False
     if st.SA_Y and row["close"] < row["open"] and float(row["close"]) <= (st.SD_Y or 999999) and st.shortYellowVolSeen_Y and st.shortYellowAbove70Vol_Y and prevShortConfirm_Y:
-        key = f"SATSARI-{bar_key(ha, idx)}"
-        if key not in st.sent:
-            st.sent.add(key); send_tg(f"YAK SAT SARI Geldi! {sym} Fiyat: {row['close']:.4f}")
+        do_send(st, f"SATSARI-{bar_key(ha, idx)}", f"YAK SAT SARI Geldi! {sym} Fiyat: {row['close']:.4f}", send)
         st.SA_Y=False; st.shortYellowVolSeen_Y=False
     if not st.newLongArmed and not st.newLongReady:
         if row["close"] < row["open"] and is_single(row) and isVol:
@@ -289,9 +295,7 @@ def process_bar(ha, idx, st, sym):
         if row["close"] < row["open"] and isVol:
             st.newLongReady=False
         elif row["close"] > row["open"] and isVol:
-            key = f"LONG-{bar_key(ha, idx)}"
-            if key not in st.sent:
-                st.sent.add(key); send_tg(f"YAK LONG Geldi! {sym} Fiyat: {row['close']:.4f}")
+            do_send(st, f"LONG-{bar_key(ha, idx)}", f"YAK LONG Geldi! {sym} Fiyat: {row['close']:.4f}", send)
             st.newLongReady=False
     if not st.newShortArmed and not st.newShortReady:
         if row["close"] > row["open"] and is_single(row) and isVol:
@@ -313,9 +317,7 @@ def process_bar(ha, idx, st, sym):
         if row["close"] > row["open"] and isVol:
             st.newShortReady=False
         elif row["close"] < row["open"] and isVol:
-            key = f"SHORT-{bar_key(ha, idx)}"
-            if key not in st.sent:
-                st.sent.add(key); send_tg(f"YAK SHORT Geldi! {sym} Fiyat: {row['close']:.4f}")
+            do_send(st, f"SHORT-{bar_key(ha, idx)}", f"YAK SHORT Geldi! {sym} Fiyat: {row['close']:.4f}", send)
             st.newShortReady=False
 
 def bar_key(ha, idx):
