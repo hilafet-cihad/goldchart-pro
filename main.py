@@ -156,8 +156,10 @@ def do_send(st, key, msg, send):
 
 def bar_key(ha, idx):
     return str(int(ha["time"].iloc[idx]))
-    
-    def process_bar(ha, idx, st, sym, send=True):
+
+# PART1-BITTI
+# BURAYA 2. PARCAYI YAPISTIR# PART2-BASLANGIC
+def process_bar(ha, idx, st, sym, send=True):
     if idx < 2:
         return
     row = ha.iloc[idx]
