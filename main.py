@@ -22,7 +22,7 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHAT_ID = os.environ.get("CHAT_ID")
 
 COINS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"]
-INTERVAL = "15m"
+INTERVAL = "1m"
 LIMIT = 100
 
 def send_telegram(msg):
@@ -30,7 +30,7 @@ def send_telegram(msg):
         url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
         requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     except Exception as e:
-        print("Telegram hatasi:", e)
+        print("Telegram hatasi:", e, flush=True)
 
 def get_klines(symbol):
     url = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval={INTERVAL}&limit={LIMIT}"
@@ -55,15 +55,12 @@ def check_coin(symbol):
     try:
         df = get_klines(symbol)
         df = heikin_ashi(df)
-        # Son kapanan mum (son mum henuz kapanmadi)
         last = df.iloc[-2]
         prev = df.iloc[-3]
 
-        # YAK AL: Kirmizidan yesile donus + S2 / dip destegi
         is_green = last["ha_close"] > last["ha_open"]
         was_red = prev["ha_close"] < prev["ha_open"]
 
-        # YAK SAT: Yesilden kirmiziya donus
         is_red = last["ha_close"] < last["ha_open"]
         was_green = prev["ha_close"] > prev["ha_open"]
 
@@ -72,22 +69,21 @@ def check_coin(symbol):
         if is_green and was_red:
             msg = f"🟢 {symbol}.P - YAK AL - {price}\nHeikin Ashi donus | {INTERVAL}"
             send_telegram(msg)
-            print(msg)
+            print(msg, flush=True)
         elif is_red and was_green:
             msg = f"🔴 {symbol}.P - YAK SAT - {price}\nHeikin Ashi donus | {INTERVAL}"
             send_telegram(msg)
-            print(msg)
+            print(msg, flush=True)
     except Exception as e:
-        print(f"{symbol} hatasi: {e}")
+        print(f"{symbol} hatasi: {e}", flush=True)
 
 # --- BASLAT ---
-print("Bot basladi...")
-send_telegram("✅ YAK Bot basladi - Heikin Ashi aktif")
+print("Bot basladi...", flush=True)
+send_telegram("✅ YAK Bot basladi - Heikin Ashi aktif - 1m")
 
 last_time = 0
 while True:
     try:
-        # Her 15m mum kapanisinda 1 kez tara
         df_test = get_klines("BTCUSDT")
         cur_time = int(df_test["time"].iloc[-1])
         if cur_time != last_time:
@@ -95,8 +91,8 @@ while True:
             for coin in COINS:
                 check_coin(coin)
                 time.sleep(1)
-            print("Tarama bitti, yeni mum bekleniyor...")
-        time.sleep(30)
+            print("Tarama bitti, yeni mum bekleniyor...", flush=True)
+        time.sleep(10)
     except Exception as e:
-        print("Dongu hatasi:", e)
-        time.sleep(30)
+        print("Dongu hatasi:", e, flush=True)
+        time.sleep(10)
