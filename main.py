@@ -1,185 +1,105 @@
 import os
 import time
-import threading
 import requests
-import json
-from flask import Flask
 import pandas as pd
-import numpy as np
-
-app = Flask(__name__)
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
-if not TOKEN:
-    TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-if not TOKEN:
-    TOKEN = os.environ.get("BOT_TOKEN", "")
-if not TOKEN:
-    TOKEN = os.environ.get("TOKEN", "")
-
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
-if not CHAT_ID:
-    CHAT_ID = os.environ.get("CHAT_ID", "")
-
-SYMBOLS = ["BTCUSDT","ETHUSDT","SOLUSDT","NEARUSDT","SUIUSDT","XRPUSDT","DOGEUSDT","ADAUSDT","AVAXUSDT","LINKUSDT","LTCUSDT","DOTUSDT","TRXUSDT","XAGUSDT","XAUUSDT"]
-STATE_FILE = "yak_state.json"
+SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT"]
 
 def send_tg(msg):
     if not TOKEN or not CHAT_ID:
-        print("TG yok:", msg)
+        print(msg, flush=True)
         return
     try:
-        url = "https://api.telegram.org/bot" + TOKEN + "/sendMessage"
-        requests.post(url, json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
+        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage", json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     except Exception as e:
-        print("TG hata:", e)
-
-def get_klines(sym, limit=300):
-    try:
-        r = requests.get(
-            "https://api.mexc.com/api/v3/klines",
-            params={"symbol": sym, "interval": "1m", "limit": limit},
-            timeout=15
-        )
-        d = r.json()
-        if not d:
-            return None
-        if len(d[0]) == 8:
-            cols = ["open_time","open","high","low","close","volume","close_time","qav"]
-        else:
-            cols = ["open_time","open","high","low","close","volume","close_time","qav","trades","taker_base","taker_quote","ignore"]
-        df = pd.DataFrame(d, columns=cols)
-        for c in ["open","high","low","close","volume"]:
-            df[c] = df[c].astype(float)
-        return df
-    except Exception as e:
-        print(sym, "kline hata", e)
-        return None
-
-def heikin_ashi(df):
-    ha = pd.DataFrame()
-    ha["close"] = (df["open"] + df["high"] + df["low"] + df["close"]) / 4
-    ha_open = [(df["open"].iloc[0] + df["close"].iloc[0]) / 2]
-    for i in range(1, len(df)):
-        prev_o = ha_open[-1]
-        prev_c = ha["close"].iloc[i-1]
-        ha_open.append((prev_o + prev_c) / 2)
-    ha["open"] = ha_open
-    ha["high"] = pd.concat([df["high"], ha["open"], ha["close"]], axis=1).ha["high"] = pd.concat([df["high"], ha["open"], ha["close"]], axis=1).max(axis=1)
-    ha["low"] = pd.concat([df["low"], ha["open"], ha["close"]], axis=1).min(axis=1)
-    ha["volume"] = df["volume"]
-    ha["time"] = df["open_time"]
-    return ha
-
-def rsi_calc(close, length=7):
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0).ewm(alpha=1/length, adjust=False).mean()
-    loss = -delta.where(delta < 0, 0).ewm(alpha=1/length, adjust=False).mean()
-    rs = gain / loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
+        print(f"[TG HATA] {e}", flush=True)
 
 class State:
     def __init__(self):
+        self.built = False
+        self.last_bar = 0
+        self.sent = set()
+        self.LA = False
+        self.SA = False
+        self.LT = None
+        self.LTw = None
+        self.ST = None
+        self.STw = None
+        self.longUp30 = False
+        self.longInRange = False
+        self.shortUp70 = False
+        self.shortInRange = False
+        self.longGreenConfirm = False
+        self.shortRedConfirm = False
+        self.longYellowGreenConfirm_Y = False
+        self.shortYellowRedConfirm_Y = False
+        self.longVol = False
+        self.shortVol = False
         self.longFrom50 = False
         self.shortFrom50 = False
         self.longReArm = False
         self.shortReArm = False
-        self.longVol = False
-        self.shortVol = False
         self.longGate = False
         self.shortGate = False
         self.longGateWasVol = False
         self.shortGateWasVol = False
-        self.LA = False
-        self.LT = None
-        self.LTw = None
-        self.longUp30 = False
-        self.longInRange = False
-        self.longSeen50 = False
-        self.longWatch = False
-        self.longGreenConfirm = False
-        self.SA = False
-        self.SD = None
-        self.SDw = None
-        self.shortInRange = False
-        self.shortSeen50 = False
-        self.shortWatch = False
-        self.shortRedConfirm = False
         self.long50AfterOk_Y = False
         self.short50AfterOk_Y = False
-        self.LA_Y = False
-        self.LT_Y = None
-        self.LTw_Y = None
-        self.longUp30_Y = False
-        self.longInRange_Y = False
-        self.longYellowVolSeen_Y = False
-        self.longYellowReArm_Y = False
-        self.longYellowGreenConfirm_Y = False
-        self.longYellowBelow30Vol_Y = False
-        self.SA_Y = False
-        self.SD_Y = None
-        self.SDw_Y = None
-        self.shortInRange_Y = False
-        self.shortYellowVolSeen_Y = False
-        self.shortYellowReArm_Y = False
-        self.shortYellowRedConfirm_Y = False
-        self.shortYellowAbove70Vol_Y = False
-        self.newLongArmed = False
-        self.newLongBar1 = None
-        self.newLongLow1 = None
-        self.newLongVol1 = None
-        self.newLongHasBlue = False
-        self.newLongReady = False
-        self.newLongBar2 = None
-        self.newLongLow2 = None
-        self.newLongReadyBar = None
-        self.newShortArmed = False
-        self.newShortBar1 = None
-        self.newShortHigh1 = None
-        self.newShortVol1 = None
-        self.newShortHasRed = False
-        self.newShortReady = False
-        self.newShortBar2 = None
-        self.newShortHigh2 = None
-        self.newShortReadyBar = None
-        self.last_bar = -1
-        self.sent = set()
-        self.built = False
-    def to_dict(self):
-        d = self.__dict__.copy()
-        d["sent"] = list(self.sent)
-        return d
-    def from_dict(self, d):
-        for k, v in d.items():
-            if k == "sent":
-                self.sent = set(v)
-            else:
-                setattr(self, k, v)
+        self.longSeen50 = False
+        self.longWatch = False
+        self.shortSeen50 = False
+        self.shortWatch = False
 
 STATES = {s: State() for s in SYMBOLS}
 
 def save_states():
-    try:
-        data = {s: STATES[s].to_dict() for s in SYMBOLS}
-        with open(STATE_FILE, "w") as f:
-            json.dump(data, f)
-    except Exception as e:
-        print("Kayit hata:", e)
+    pass
 
 def load_states():
-    try:
-        if os.path.exists(STATE_FILE):
-            with open(STATE_FILE, "r") as f:
-                data = json.load(f)
-            for s in SYMBOLS:
-                if s in data:
-                    STATES[s].from_dict(data[s])
-                    STATES[s].built = True
-            print("Hafiza yuklendi, kaldigi yerden devam")
-    except Exception as e:
-        print("Yukleme hata:", e)
+    pass
 
-load_states()
+def get_klines(sym):
+    try:
+        url = f"https://api.binance.com/api/v3/klines?symbol={sym}&interval=15m&limit=500"
+        r = requests.get(url, timeout=15)
+        data = r.json()
+        df = pd.DataFrame(data, columns=["time","open","high","low","close","volume","close_time","qav","trades","taker_base","taker_quote","ignore"])
+        for c in ["open","high","low","close","volume"]:
+            df[c] = pd.to_numeric(df[c])
+        df["time"] = pd.to_numeric(df["time"])
+        return df
+    except Exception as e:
+        print(f"[KLINES HATA] {sym}: {e}", flush=True)
+        return None
+
+def rsi_calc(series, period=7):
+    delta = series.diff()
+    gain = delta.where(delta > 0, 0)
+    loss = -delta.where(delta < 0, 0)
+    avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
+    rs = avg_gain / avg_loss
+    return 100 - (100 / (1 + rs))
+
+def heikin_ashi(df):
+    ha = pd.DataFrame()
+    ha["time"] = df["time"]
+    ha["close"] = (df["open"] + df["high"] + df["low"] + df["close"]) / 4
+    ha_open = [0.0] * len(df)
+    for i in range(len(df)):
+        if i == 0:
+            ha_open[i] = (df["open"].iloc[i] + df["close"].iloc[i]) / 2
+        else:
+            ha_open[i] = (ha_open[i-1] + ha["close"].iloc[i-1]) / 2
+    ha["open"] = ha_open
+    ha["high"] = pd.concat([df["high"], ha["open"], ha["close"]], axis=1).max(axis=1)
+    ha["low"] = pd.concat([df["low"], ha["open"], ha["close"]], axis=1).min(axis=1)
+    ha["volume"] = df["volume"]
+    ha["open_time"] = df["time"]
+    return ha
+
 def check_symbol(sym):
     df = get_klines(sym)
     if df is None or len(df) < 100:
@@ -270,8 +190,6 @@ def bar_key(ha, idx):
     shortRange = 20 < rsi < 70
     prevLongConfirm = st.longGreenConfirm
     prevShortConfirm = st.shortRedConfirm
-    prevLongConfirm_Y = st.longYellowGreenConfirm_Y
-    prevShortConfirm_Y = st.shortYellowRedConfirm_Y
     if rsi < 30 and row["close"] < row["open"] and isVol:
         st.longVol = True
     if rsi > 70 and row["close"] > row["open"] and isVol:
@@ -364,7 +282,7 @@ def bar_key(ha, idx):
                 st.longInRange = False
                 st.longReArm = True
                 st.longGreenConfirm = False
-                    cond_as = cU70 and (st.shortFrom50 or st.shortReArm)
+    cond_as = cU70 and (st.shortFrom50 or st.shortReArm)
     cond_as2 = cond_as and st.shortGate and prevDouble
     cond_as3 = cond_as2 and (50 < rsi_prev < 70)
     cond_as4 = cond_as3 and (not st.shortGateWasVol or prevVol == False)
@@ -459,8 +377,55 @@ def bar_key(ha, idx):
             st.LA = False
             st.longUp30 = False
             st.longInRange = False
-            st.longGreen
-            def main():
+            st.longGreenConfirm = False
+            st.longReArm = False
+    if st.SA and st.shortInRange and isVol and cD50:
+        if rsi_prev > 70 and is_double(row):
+            bk = bar_key(ha, idx)
+            do_send(st, "S2:"+bk, f"🔴 SHORT {sym} | RSI {rsi:.1f} | {row['close']:.2f}", send)
+            st.SA = False
+            st.shortUp70 = False
+            st.shortInRange = False
+            st.shortRedConfirm = False
+            st.shortReArm = False
+    if st.LA and st.longUp30 and (st.longGreenConfirm or prevLongConfirm):
+        if cD30 and prevSingleDown:
+            bk = bar_key(ha, idx)
+            do_send(st, "LY:"+bk, f"🟡 LONG {sym} | RSI {rsi:.1f} | {row['close']:.2f}", send)
+            st.LA = False
+            st.longUp30 = False
+            st.longInRange = False
+            st.longGreenConfirm = False
+            st.longReArm = False
+    if st.SA and st.shortUp70 and (st.shortRedConfirm or prevShortConfirm):
+        if cU70 and prevSingleUp:
+            bk = bar_key(ha, idx)
+            do_send(st, "SY:"+bk, f"🟡 SHORT {sym} | RSI {rsi:.1f} | {row['close']:.2f}", send)
+            st.SA = False
+            st.shortUp70 = False
+            st.shortInRange = False
+            st.shortRedConfirm = False
+            st.shortReArm = False
+    if st.LA and st.longUp30 and (st.longGreenConfirm or prevLongConfirm):
+        if cD30 and prevSingleDown and prevVol:
+            bk = bar_key(ha, idx)
+            do_send(st, "LY2:"+bk, f"🟡 LONG {sym} | RSI {rsi:.1f} | {row['close']:.2f}", send)
+            st.LA = False
+            st.longUp30 = False
+            st.longInRange = False
+            st.longGreenConfirm = False
+            st.longReArm = False
+    if st.SA and st.shortUp70 and (st.shortRedConfirm or prevShortConfirm):
+        if cU70 and prevSingleUp and prevVol:
+            bk = bar_key(ha, idx)
+            do_send(st, "SY2:"+bk, f"🟡 SHORT {sym} | RSI {rsi:.1f} | {row['close']:.2f}", send)
+            st.SA = False
+            st.shortUp70 = False
+            st.shortInRange = False
+            st.shortRedConfirm = False
+            st.shortReArm = False
+
+def main():
     load_states()
     send_tg("🤖 Bot başlatıldı - İzlenen coinler: " + ", ".join(SYMBOLS))
     while True:
