@@ -1,4 +1,4 @@
-import os, time, threading, requests
+import os, time, threading, requests, json
 from flask import Flask
 import pandas as pd
 import numpy as np
@@ -8,7 +8,9 @@ app = Flask(__name__)
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "") or os.environ.get("BOT_TOKEN", "") or os.environ.get("TOKEN", "") or os.environ.get("TELEGRAM_API_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") or os.environ.get("CHAT_ID", "") or os.environ.get("TELEGRAM_CHATID", "") or os.environ.get("CHATID", "")
 
-SYMBOLS = ["BTCUSDT","ETHUSDT","SOLUSDT","NEARUSDT","SUIUSDT","XRPUSDT","DOGEUSDT","ADAUSDT","AVAXUSDT","LINKUSDT","LTCUSDT","DOTUSDT","TRXUSDT"]
+# YAK baktigin tum coinler + SILVER + GOLD
+SYMBOLS = ["BTCUSDT","ETHUSDT","SOLUSDT","NEARUSDT","SUIUSDT","XRPUSDT","DOGEUSDT","ADAUSDT","AVAXUSDT","LINKUSDT","LTCUSDT","DOTUSDT","TRXUSDT","XAGUSDT","XAUUSDT"]
+STATE_FILE = "yak_state.json"
 
 def send_tg(msg):
     if not TOKEN or not CHAT_ID:
@@ -80,8 +82,41 @@ class State:
         self.last_bar=-1
         self.sent=set()
         self.built=False
+    def to_dict(self):
+        d = self.__dict__.copy()
+        d["sent"] = list(self.sent)
+        return d
+    def from_dict(self, d):
+        for k, v in d.items():
+            if k == "sent":
+                self.sent = set(v)
+            else:
+                setattr(self, k, v)
 
 STATES = {s: State() for s in SYMBOLS}
+
+def save_states():
+    try:
+        data = {s: STATES[s].to_dict() for s in SYMBOLS}
+        with open(STATE_FILE, "w") as f:
+            json.dump(data, f)
+    except Exception as e:
+        print("Kayit hata:", e)
+
+def load_states():
+    try:
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r") as f:
+                data = json.load(f)
+            for s in SYMBOLS:
+                if s in data:
+                    STATES[s].from_dict(data[s])
+                    STATES[s].built = True
+            print("Hafiza yuklendi, kaldigi yerden devam")
+    except Exception as e:
+        print("Yukleme hata:", e)
+
+load_states()
 
 def check_symbol(sym):
     df = get_klines(sym)
@@ -91,13 +126,13 @@ def check_symbol(sym):
     ha["rsi"] = rsi_calc(ha["close"], 7)
     ha["vSma"] = ha["volume"].rolling(40).mean()
     st = STATES[sym]
-    # ILK ACILISTA: 300 mumun hepsini isle, sinyal atma, sadece hafizayi doldur
     if not st.built:
         for idx in range(2, len(ha)-1):
             process_bar(ha, idx, st, sym, send=False)
         st.built = True
         st.last_bar = int(ha["time"].iloc[len(ha)-2])
         st.sent.clear()
+        save_states()
         return
     i = len(ha) - 2
     if i < 5:
@@ -105,9 +140,9 @@ def check_symbol(sym):
     bar = int(ha["time"].iloc[i])
     if bar == st.last_bar:
         return
-    # Yeni mum geldi, sadece onu isle, sinyal at
     process_bar(ha, i, st, sym, send=True)
     st.last_bar = bar
+    save_states()
 
 def is_double(row):
     return row["high"] > max(row["open"], row["close"]) and row["low"] < min(row["open"], row["close"])
@@ -324,7 +359,7 @@ def bar_key(ha, idx):
     return str(int(ha["time"].iloc[idx]))
 
 def loop():
-    send_tg("YAK Bot basladi... v123 - 6 sinyal - Heikin Ashi 1m MEXC - Pivot YOK")
+    send_tg("YAK Bot basladi... v124 - 6 sinyal - Heikin Ashi 1m MEXC - Hafizali - SILVER+GOLD var")
     while True:
         try:
             for s in SYMBOLS:
@@ -335,7 +370,7 @@ def loop():
 
 @app.route("/")
 def home():
-    return "Bot calisiyor - YAK v123 - 6 sinyal"
+    return "Bot calisiyor - YAK v124 - 6 sinyal - Hafizali"
 
 threading.Thread(target=loop, daemon=True).start()
 
