@@ -5,8 +5,7 @@ import pandas as pd
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "") or os.environ.get("BOT_TOKEN", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "") or os.environ.get("CHAT_ID", "")
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT"]
-
+SYMBOLS = ["XAU_USDT", "XAG_USDT", "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "SUIUSDT", "NEARUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "PEPEUSDT", "SHIBUSDT", "LTCUSDT", "TRXUSDT", "ATOMUSDT", "FILUSDT", "TIAUSDT", "SEIUSDT", "WLDUSDT", "INJUSDT", "FETUSDT", "RENDERUSDT", "TAOUSDT", "ONDOUSDT", "ENAUSDT"]
 def send_tg(msg):
     if not TOKEN or not CHAT_ID:
         print(msg, flush=True)
