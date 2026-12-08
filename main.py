@@ -1,311 +1,369 @@
-import threading
+import os, time, threading, requests
 from flask import Flask
-import os, time, requests
 import pandas as pd
 import numpy as np
 
 app = Flask(__name__)
-@app.route('/')
-def home():
-    return "Bot calisiyor"
-def run_web():
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port, use_reloader=False)
-threading.Thread(target=run_web, daemon=True).start()
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("CHAT_ID")
+TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
-COINS_MEXC = ["BTC_USDT","ETH_USDT","SOL_USDT","SUI_USDT","XRP_USDT","DOGE_USDT","BNB_USDT","ADA_USDT","AVAX_USDT","LINK_USDT","PEPE_USDT","NEAR_USDT","ARB_USDT"]
-# Telegramda gostermek icin
-def disp(s): return s.replace("_USDT","USDT")
+# MEXC 1m, Heikin Ashi
+SYMBOLS = ["BTCUSDT","ETHUSDT","SOLUSDT","NEARUSDT","SUIUSDT","XRPUSDT","DOGEUSDT","ADAUSDT","AVAXUSDT","LINKUSDT","LTCUSDT","DOTUSDT","TRXUSDT"]
 
-def send_telegram(msg):
+def send_tg(msg):
+    if not TOKEN or not CHAT_ID:
+        print("TG yok:", msg)
+        return
     try:
-        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
+        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                      json={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     except Exception as e:
-        print("Telegram hatasi:", e, flush=True)
+        print("TG hata:", e)
 
-# --- MEXC 1m ---
-def get_klines_mex(symbol):
-    url = f"https://contract.mexc.com/api/v1/contract/kline/{symbol}?interval=Min1"
-    r = requests.get(url, timeout=10).json()
-    d = r["data"]
-    df = pd.DataFrame({
-        "time": d["time"],
-        "open": [float(x) for x in d["open"]],
-        "high": [float(x) for x in d["high"]],
-        "low": [float(x) for x in d["low"]],
-        "close": [float(x) for x in d["close"]],
-        "volume": [float(x) for x in d["vol"]],
-    })
-    return df
+def get_klines(sym, limit=300):
+    try:
+        r = requests.get("https://api.mexc.com/api/v3/klines",
+                         params={"symbol": sym, "interval": "1m", "limit": limit}, timeout=15)
+        d = r.json()
+        df = pd.DataFrame(d, columns=["open_time","open","high","low","close","volume","close_time","qav","trades","taker_base","taker_quote","ignore"])
+        for c in ["open","high","low","close","volume"]:
+            df[c] = df[c].astype(float)
+        return df
+    except Exception as e:
+        print(sym, "kline hata", e)
+        return None
 
 def heikin_ashi(df):
-    ha_close = (df["open"]+df["high"]+df["low"]+df["close"])/4
-    ha_open = [df["open"].iloc[0]]
+    ha = pd.DataFrame()
+    ha["close"] = (df["open"] + df["high"] + df["low"] + df["close"]) / 4
+    ha_open = [(df["open"].iloc[0] + df["close"].iloc[0]) / 2]
     for i in range(1, len(df)):
-        ha_open.append((ha_open[-1]+ha_close.iloc[i-1])/2)
-    df["ha_open"] = ha_open
-    df["ha_close"] = ha_close
-    df["ha_high"] = df[["high","ha_open","ha_close"]].max(axis=1)
-    df["ha_low"] = df[["low","ha_open","ha_close"]].min(axis=1)
-    # Artik butun hesap HA mumu ile: open=ha_open, high=ha_high, low=ha_low, close=ha_close
-    df["o"] = df["ha_open"]; df["h"] = df["ha_high"]; df["l"] = df["ha_low"]; df["c"] = df["ha_close"]
-    return df
+        ha_open.append((ha_open[-1] + ha["close"].iloc[i-1]) / 2)
+    ha["open"] = ha_open
+    ha["high"] = pd.concat([df["high"], ha["open"], ha["close"]], axis=1).max(axis=1)
+    ha["low"] = pd.concat([df["low"], ha["open"], ha["close"]], axis=1).min(axis=1)
+    ha["volume"] = df["volume"]
+    ha["time"] = df["open_time"]
+    return ha
 
-def rsi_calc(series, length=7):
-    delta = series.diff()
-    gain = delta.where(delta>0, 0)
-    loss = -delta.where(delta<0, 0)
-    avg_gain = gain.ewm(alpha=1/length, min_periods=length, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/length, min_periods=length, adjust=False).mean()
-    rs = avg_gain / avg_loss
-    return 100 - (100/(1+rs))
+def rsi_calc(close, length=7):
+    delta = close.diff()
+    gain = delta.where(delta > 0, 0).ewm(alpha=1/length, adjust=False).mean()
+    loss = -delta.where(delta < 0, 0).ewm(alpha=1/length, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    return 100 - (100 / (1 + rs))
 
+# Her coin icin state - v123 aynisi
 class State:
     def __init__(self):
-        # ESKI
-        self.longFrom50=False; self.shortFrom50=False; self.longReArm=False; self.shortReArm=False
-        self.longVol=False; self.shortVol=False; self.longGate=False; self.shortGate=False
+        self.longFrom50=False; self.shortFrom50=False
+        self.longReArm=False; self.shortReArm=False
+        self.longVol=False; self.shortVol=False
+        self.longGate=False; self.shortGate=False
         self.longGateWasVol=False; self.shortGateWasVol=False
-        self.LA=False; self.LT=0; self.LTw=0; self.LTbar=0
-        self.longUp30=False; self.longInRange=False; self.longSeen50=False; self.longWatch=False; self.longGreenConfirm=False
-        self.SA=False; self.SD=0; self.SDw=0; self.SDbar=0
+        self.LA=False; self.LT=None; self.LTw=None; self.LTbar=None
+        self.longUp30=False; self.longInRange=False; self.longSeen50=False
+        self.longWatch=False; self.longGreenConfirm=False
+        self.SA=False; self.SD=None; self.SDw=None; self.SDbar=None
         self.shortInRange=False; self.shortSeen50=False; self.shortWatch=False; self.shortRedConfirm=False
         # SARI
         self.long50AfterOk_Y=False; self.short50AfterOk_Y=False
-        self.LA_Y=False; self.LT_Y=0; self.LTw_Y=0; self.LTbar_Y=0
-        self.longUp30_Y=False; self.longInRange_Y=False; self.longYellowVolSeen_Y=False; self.longYellowReArm_Y=False
+        self.LA_Y=False; self.LT_Y=None; self.LTw_Y=None
+        self.longUp30_Y=False; self.longInRange_Y=False
+        self.longYellowVolSeen_Y=False; self.longYellowReArm_Y=False
         self.longYellowGreenConfirm_Y=False; self.longYellowBelow30Vol_Y=False
-        self.SA_Y=False; self.SD_Y=0; self.SDw_Y=0; self.SDbar_Y=0
-        self.shortInRange_Y=False; self.shortYellowVolSeen_Y=False; self.shortYellowReArm_Y=False
-        self.shortYellowRedConfirm_Y=False; self.shortYellowAbove70Vol_Y=False
-        # YENI
-        self.newLongArmed=False; self.newLongBar1=0; self.newLongLow1=0; self.newLongVol1=0; self.newLongHasBlue=False; self.newLongReady=False; self.newLongBar2=0; self.newLongLow2=0; self.newLongReadyBar=0
-        self.newShortArmed=False; self.newShortBar1=0; self.newShortHigh1=0; self.newShortVol1=0; self.newShortHasRed=False; self.newShortReady=False; self.newShortBar2=0; self.newShortHigh2=0; self.newShortReadyBar=0
+        self.SA_Y=False; self.SD_Y=None; self.SDw_Y=None
+        self.shortInRange_Y=False; self.shortYellowVolSeen_Y=False
+        self.shortYellowReArm_Y=False; self.shortYellowRedConfirm_Y=False; self.shortYellowAbove70Vol_Y=False
+        # YENI SISTEM LONG/SHORT
+        self.newLongArmed=False; self.newLongBar1=None; self.newLongLow1=None; self.newLongVol1=None
+        self.newLongHasBlue=False; self.newLongReady=False; self.newLongBar2=None; self.newLongLow2=None; self.newLongReadyBar=None
+        self.newShortArmed=False; self.newShortBar1=None; self.newShortHigh1=None; self.newShortVol1=None
+        self.newShortHasRed=False; self.newShortReady=False; self.newShortBar2=None; self.newShortHigh2=None; self.newShortReadyBar=None
+        self.last_bar=-1
+        self.sent=set()
 
-states = {s: State() for s in COINS_MEXC}
+STATES = {s: State() for s in SYMBOLS}
 
-def process_coin(symbol, df):
-    st = states[symbol]
-    # Son kapanan mum ile calis - Pine'daki gibi bar kapaninca
-    df = df.iloc[:-1].copy()  # son acik mumu at
-    if len(df) < 50: return
-    df["rsi"] = rsi_calc(df["c"], 7)
-    df["vSma"] = df["volume"].rolling(40).mean()
-    # Her mum icin hesapla, sadece son mumu isle - ama state icin tum gecmisi 1 kez islemek lazim
-    # Basitlestirme: son 60 mumu bastan isleyip state'i guncelle
-    # Burada son mumu isliyoruz, onceki mum degerleri df'den alinir
-    i = len(df)-1
-    # Son 2 mumun ozellikleri
-    def feats(idx):
-        o,h,l,c,v = df["o"].iloc[idx], df["h"].iloc[idx], df["l"].iloc[idx], df["c"].iloc[idx], df["volume"].iloc[idx]
-        vsma = df["vSma"].iloc[idx]
-        isDouble = h > max(o,c) and l < min(o,c)
-        isSingle = (h > max(o,c)) != (l < min(o,c))
-        isSingleDown = l < min(o,c) and not (h > max(o,c))
-        isSingleUp = h > max(o,c) and not (l < min(o,c))
-        isGreenDouble = c>o and isDouble
-        isRedDouble = c<o and isDouble
-        isGreenSingle = c>o and isSingle
-        isRedSingle = c<o and isSingle
-        isVol = v > vsma
-        return dict(o=o,h=h,l=l,c=c,v=v,vsma=vsma,isDouble=isDouble,isSingle=isSingle,isSingleDown=isSingleDown,isSingleUp=isSingleUp,isGreenDouble=isGreenDouble,isRedDouble=isRedDouble,isGreenSingle=isGreenSingle,isRedSingle=isRedSingle,isVol=isVol, rsi=df["rsi"].iloc[idx])
-    cur = feats(i); prev = feats(i-1); prev2 = feats(i-2)
-    rsi = cur["rsi"]; rsi_prev = prev["rsi"]
-    # crossover / crossunder
-    cU30 = rsi_prev < 30 and rsi >= 30
-    cD30 = rsi_prev > 30 and rsi <= 30
-    cU50 = rsi_prev < 50 and rsi >= 50
-    cD50 = rsi_prev > 50 and rsi <= 50
-    cU70 = rsi_prev < 70 and rsi >= 70
-    cD70 = rsi_prev > 70 and rsi <= 70
-    # Pine'daki prev degerler - bir onceki barin confirm'i icin prev'i kullaniyoruz
-    # --- ESKI SISTEM BASLANGIC ---
-    if rsi < 30 and cur["c"] < cur["o"] and cur["isVol"]: st.longVol=True
-    if rsi > 70 and cur["c"] > cur["o"] and cur["isVol"]: st.shortVol=True
-    if rsi > 50: st.longFrom50=True
-    if rsi < 50: st.shortFrom50=True
+def check_symbol(sym):
+    df = get_klines(sym)
+    if df is None or len(df) < 100:
+        return
+    ha = heikin_ashi(df)
+    ha["rsi"] = rsi_calc(ha["close"], 7)
+    ha["vSma"] = ha["volume"].rolling(40).mean()
+    # Sadece son kapali mumda bak - son mum henuz kapanmadi, bir onceki kapali
+    i = len(ha) - 2
+    if i < 5:
+        return
+    st = STATES[sym]
+    bar = int(ha["time"].iloc[i])
+    if bar == st.last_bar:
+        return
+    # Bir onceki barin kapanisini bekle, sinyal sadece kapali mumda
+    # State guncelleme icin son 2 mumu isle
+    for idx in [i-1, i]:
+        process_bar(ha, idx, st, sym)
+    st.last_bar = bar
+
+def is_double(row):
+    return row["high"] > max(row["open"], row["close"]) and row["low"] < min(row["open"], row["close"])
+def is_single(row):
+    return (row["high"] > max(row["open"], row["close"])) != (row["low"] < min(row["open"], row["close"]))
+def is_single_down(row):
+    return row["low"] < min(row["open"], row["close"]) and not (row["high"] > max(row["open"], row["close"]))
+def is_single_up(row):
+    return row["high"] > max(row["open"], row["close"]) and not (row["low"] < min(row["open"], row["close"]))
+
+def process_bar(ha, idx, st, sym):
+    if idx < 2:
+        return
+    row = ha.iloc[idx]; prev = ha.iloc[idx-1]
+    rsi = float(row["rsi"]); rsi_prev = float(prev["rsi"])
+    vol = float(row["volume"]); vSma = float(row["vSma"]) if not pd.isna(row["vSma"]) else 0
+    isVol = vol > vSma
+    prevVol = float(prev["volume"]) > float(prev["vSma"]) if not pd.isna(prev["vSma"]) else False
+    prevDouble = is_double(prev); prevSingle = is_single(prev)
+    prevSingleDown = is_single_down(prev); prevSingleUp = is_single_up(prev)
+    # Crossover / crossunder - onceki muma gore
+    rsi_prev2 = float(ha.iloc[idx-2]["rsi"]) if idx >= 2 else rsi
+    cU30 = rsi_prev2 <= 30 and rsi > 30
+    cD30 = rsi_prev2 >= 30 and rsi < 30
+    cU50 = rsi_prev2 <= 50 and rsi > 50
+    cD50 = rsi_prev2 >= 50 and rsi < 50
+    cU70 = rsi_prev2 <= 70 and rsi > 70
+    cD70 = rsi_prev2 >= 70 and rsi < 70
+    # Onceki mumun degerleri ile cD30 / cU70 kontrolu icin Pine'daki gibi
+    # Pine'da cD30 bu mumda oluyor, prevDouble bir onceki mum
+    # Burada ayni mantik: bu mumda RSI 30 altina dustuyse ve onceki mum cift fitilli ise LA kur
+    longRange = 30 < rsi < 80
+    shortRange = 20 < rsi < 70
+    prevLongConfirm = st.longGreenConfirm
+    prevShortConfirm = st.shortRedConfirm
+    prevLongConfirm_Y = st.longYellowGreenConfirm_Y
+    prevShortConfirm_Y = st.shortYellowRedConfirm_Y
+
+    if rsi < 30 and row["close"] < row["open"] and isVol:
+        st.longVol = True
+    if rsi > 70 and row["close"] > row["open"] and isVol:
+        st.shortVol = True
+    if rsi > 50:
+        st.longFrom50 = True
+    if rsi < 50:
+        st.shortFrom50 = True
     if cD50:
-        st.longGate = cur["isDouble"] or cur["isVol"]
-        st.longGateWasVol = cur["isVol"] and not cur["isDouble"]
+        st.longGate = is_double(row) or isVol
+        st.longGateWasVol = isVol and not is_double(row)
     if cU50:
-        st.longGate=False; st.longGateWasVol=False
+        st.longGate = False; st.longGateWasVol = False
     if cU50:
-        st.shortGate = cur["isDouble"] or cur["isVol"]
-        st.shortGateWasVol = cur["isVol"] and not cur["isDouble"]
+        st.shortGate = is_double(row) or isVol
+        st.shortGateWasVol = isVol and not is_double(row)
     if cD50:
-        st.shortGate=False; st.shortGateWasVol=False
-    if cD50: st.long50AfterOk_Y = cur["isSingle"] and (cur["v"] <= cur["vsma"])
-    if cU50: st.short50AfterOk_Y = cur["isSingle"] and (cur["v"] <= cur["vsma"])
-    # LA kurulum - Pine: cD30 and (longFrom50 or longReArm) and longGate and prevDouble and rsi[1] 30-50
-    # Burada prevDouble = bir onceki mumun isDouble'u, rsi[1]=prev rsi
-    if cD30 and (st.longFrom50 or st.longReArm) and st.longGate and prev["isDouble"] and 30 < rsi_prev < 50 and (not st.longGateWasVol or prev["isVol"]==False):
-        st.LT = max(prev["o"], prev["c"]); st.LTw = prev["h"]; st.LTbar = i-1
-        st.LA=True; st.longUp30=False; st.longInRange=False; st.longFrom50=False; st.longReArm=False; st.longVol=False; st.longGreenConfirm=False
-    if st.LA and cU30: st.longUp30=True
-    longRange = 30 < rsi < 80; shortRange = 20 < rsi < 70
-    if st.LA and longRange: st.longInRange=True
-    if st.LA and st.longInRange and (rsi <=30 or rsi >=80):
+        st.shortGate = False; st.shortGateWasVol = False
+    if cD50:
+        st.long50AfterOk_Y = is_single(row) and (vol <= vSma)
+    if cU50:
+        st.short50AfterOk_Y = is_single(row) and (vol <= vSma)
+
+    # --- AL kurulum ---
+    if cD30 and (st.longFrom50 or st.longReArm) and st.longGate and prevDouble and 30 < rsi_prev < 50 and (not st.longGateWasVol or prevVol == False):
+        st.LT = max(float(prev["open"]), float(prev["close"])); st.LTw = float(prev["high"]); st.LTbar = idx-1
+        st.LA = True; st.longUp30=False; st.longInRange=False; st.longFrom50=False; st.longReArm=False; st.longVol=False; st.longGreenConfirm=False
+    if st.LA and cU30:
+        st.longUp30 = True
+    if st.LA and longRange:
+        st.longInRange = True
+    if st.LA and st.longInRange and (rsi <= 30 or rsi >= 80):
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True
-    if st.LA and cur["h"] >= st.LTw and cur["c"] < st.LT:
+    if st.LA and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) < (st.LT or -999999):
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True
-    if st.LA and st.longInRange and longRange and cur["c"]>cur["o"] and (cur["isVol"] or (cur["isDouble"] and cur["v"]<=cur["vsma"])):
-        st.longGreenConfirm=True
-    if st.LA and rsi>50: st.longSeen50=True
-    if st.LA and st.longSeen50 and cD50: st.longWatch=True
-    if st.LA and st.longWatch and cur["isVol"]:
+    if st.LA and st.longInRange and longRange and row["close"] > row["open"] and (isVol or (is_double(row) and vol <= vSma)):
+        st.longGreenConfirm = True
+    if st.LA and rsi > 50:
+        st.longSeen50 = True
+    if st.LA and st.longSeen50 and cD50:
+        st.longWatch = True
+    if st.LA and st.longWatch and isVol:
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longSeen50=False; st.longWatch=False; st.longFrom50=False; st.longReArm=False; st.longGate=False
-    if st.LA and st.longWatch and cU50: st.longWatch=False; st.longSeen50=False
-    if not st.LA: st.longSeen50=False; st.longWatch=False
-    if st.LA and st.longInRange and (cur["isRedDouble"] or (cur["isRedSingle"] and cur["isVol"])):
+    if st.LA and st.longWatch and cU50:
+        st.longWatch=False; st.longSeen50=False
+    if not st.LA:
+        st.longSeen50=False; st.longWatch=False
+    if st.LA and st.longInRange and ( (row["close"] < row["open"] and is_double(row)) or (row["close"] < row["open"] and is_single(row) and isVol) ):
         st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True
-    if st.LA and cur["h"]>=st.LTw and cur["c"]>=st.LT and not prev["isGreenSingle"]:
-        # Pine'daki prevLongConfirm yerine basitlestirme: confirm zaten varsa iptal etme
-        pass
-    # SA kurulum
-    if cU70 and (st.shortFrom50 or st.shortReArm) and st.shortGate and prev["isDouble"] and 50 < rsi_prev < 70 and (not st.shortGateWasVol or prev["isVol"]==False):
-        st.SD = min(prev["o"], prev["c"]); st.SDw = prev["l"]; st.SDbar=i-1
+    if st.LA and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and not prevLongConfirm:
+        st.LA=False; st.longUp30=False; st.longInRange=False; st.longReArm=True; st.longGreenConfirm=False
+
+    # --- SAT kurulum ---
+    if cU70 and (st.shortFrom50 or st.shortReArm) and st.shortGate and prevDouble and 50 < rsi_prev < 70 and (not st.shortGateWasVol or prevVol == False):
+        st.SD = min(float(prev["open"]), float(prev["close"])); st.SDw = float(prev["low"]); st.SDbar = idx-1
         st.SA=True; st.shortInRange=False; st.shortFrom50=False; st.shortReArm=False; st.shortVol=False; st.shortRedConfirm=False
-    if st.SA and shortRange: st.shortInRange=True
-    if st.SA and st.shortInRange and (rsi>=70 or rsi<=20):
+    if st.SA and shortRange:
+        st.shortInRange = True
+    if st.SA and st.shortInRange and (rsi >= 70 or rsi <= 20):
         st.SA=False; st.shortInRange=False; st.shortReArm=True
-    if st.SA and cur["l"]<=st.SDw and cur["c"]>st.SD:
+    if st.SA and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) > (st.SD or 999999):
         st.SA=False; st.shortInRange=False; st.shortReArm=True
-    if st.SA and st.shortInRange and shortRange and cur["c"]<cur["o"] and (cur["isVol"] or (cur["isDouble"] and cur["v"]<=cur["vsma"])):
-        st.shortRedConfirm=True
-    if st.SA and rsi<50: st.shortSeen50=True
-    if st.SA and st.shortSeen50 and cU50: st.shortWatch=True
-    if st.SA and st.shortWatch and cur["isVol"]:
+    if st.SA and st.shortInRange and shortRange and row["close"] < row["open"] and (isVol or (is_double(row) and vol <= vSma)):
+        st.shortRedConfirm = True
+    if st.SA and rsi < 50:
+        st.shortSeen50 = True
+    if st.SA and st.shortSeen50 and cU50:
+        st.shortWatch = True
+    if st.SA and st.shortWatch and isVol:
         st.SA=False; st.shortInRange=False; st.shortSeen50=False; st.shortWatch=False; st.shortFrom50=False; st.shortReArm=False; st.shortGate=False
-    if st.SA and st.shortWatch and cD50: st.shortWatch=False; st.shortSeen50=False
-    if not st.SA: st.shortSeen50=False; st.shortWatch=False
-    if st.SA and st.shortInRange and (cur["isGreenDouble"] or (cur["isGreenSingle"] and cur["isVol"])):
+    if st.SA and st.shortWatch and cD50:
+        st.shortWatch=False; st.shortSeen50=False
+    if not st.SA:
+        st.shortSeen50=False; st.shortWatch=False
+    if st.SA and st.shortInRange and ( (row["close"] > row["open"] and is_double(row)) or (row["close"] > row["open"] and is_single(row) and isVol) ):
         st.SA=False; st.shortInRange=False; st.shortReArm=True
-    # --- AL / SAT TETIK ---
-    # Pine: LA and close>open and high>=LTw and close>=LT and longVol and prevLongConfirm
-    if st.LA and cur["c"]>cur["o"] and cur["h"]>=st.LTw and cur["c"]>=st.LT and st.longVol and st.longGreenConfirm:
-        msg = f"🟢 YAK AL Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.LTw:.4f}\nHeikin Ashi ✅"
-        send_telegram(msg); print(msg, flush=True)
+    if st.SA and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and not prevShortConfirm:
+        st.SA=False; st.shortInRange=False; st.shortReArm=True; st.shortRedConfirm=False
+
+    # --- AL tetik ---
+    if st.LA and row["close"] > row["open"] and float(row["high"]) >= (st.LTw or 999999) and float(row["close"]) >= (st.LT or -999999) and st.longVol and prevLongConfirm:
+        key = f"AL-{bar_key(ha, idx)}"
+        if key not in st.sent:
+            st.sent.add(key)
+            send_tg(f"YAK AL Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.LA=False; st.longUp30=False; st.longInRange=False
-        return
-    if st.SA and cur["c"]<cur["o"] and cur["l"]<=st.SDw and cur["c"]<=st.SD and st.shortVol and st.shortRedConfirm:
-        msg = f"🔴 YAK SAT Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.SDw:.4f}\nHeikin Ashi ✅"
-        send_telegram(msg); print(msg, flush=True)
+    # --- SAT tetik ---
+    if st.SA and row["close"] < row["open"] and float(row["low"]) <= (st.SDw or -999999) and float(row["close"]) <= (st.SD or 999999) and st.shortVol and prevShortConfirm:
+        key = f"SAT-{bar_key(ha, idx)}"
+        if key not in st.sent:
+            st.sent.add(key)
+            send_tg(f"YAK SAT Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.SA=False; st.shortInRange=False
-        return
-    # --- SARI SISTEM ---
-    if cD30 and st.long50AfterOk_Y and prev["isSingle"] and prev["isSingleDown"] and prev["isVol"]==False and 30 < rsi_prev < 50:
-        st.LT_Y = max(prev["o"], prev["c"]); st.LTw_Y = prev["h"]; st.LTbar_Y=i-1
+
+    # --- SARI AL kurulum ---
+    if cD30 and st.long50AfterOk_Y and prevSingle and prevSingleDown and prevVol == False and 30 < rsi_prev < 50:
+        st.LT_Y = max(float(prev["open"]), float(prev["close"])); st.LTw_Y = float(prev["high"])
         st.LA_Y=True; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowGreenConfirm_Y=False; st.longYellowBelow30Vol_Y=False
-    if st.LA_Y and cU30: st.longUp30_Y=True
-    if st.LA_Y and longRange: st.longInRange_Y=True
-    if st.LA_Y and rsi<30 and cur["c"]<cur["o"] and cur["isVol"]: st.longYellowVolSeen_Y=True
-    if st.LA_Y and rsi<30 and cur["isVol"]: st.longYellowBelow30Vol_Y=True
-    if st.LA_Y and st.longInRange_Y and longRange and cur["c"]>cur["o"] and (cur["isVol"] or (cur["isDouble"] and cur["v"]<=cur["vsma"])):
+    if st.LA_Y and cU30:
+        st.longUp30_Y=True
+    if st.LA_Y and longRange:
+        st.longInRange_Y=True
+    if st.LA_Y and rsi < 30 and row["close"] < row["open"] and isVol:
+        st.longYellowVolSeen_Y=True
+    if st.LA_Y and rsi < 30 and isVol:
+        st.longYellowBelow30Vol_Y=True
+    if st.LA_Y and st.longInRange_Y and longRange and row["close"] > row["open"] and (isVol or (is_double(row) and vol <= vSma)):
         st.longYellowGreenConfirm_Y=True
-    if st.LA_Y and rsi>80:
+    if st.LA_Y and rsi > 80:
         st.LA_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True
-    if st.LA_Y and st.longInRange_Y and (cur["isRedDouble"] or (cur["isRedSingle"] and cur["isVol"])):
+    if st.LA_Y and st.longInRange_Y and ( (row["close"] < row["open"] and is_double(row)) or (row["close"] < row["open"] and is_single(row) and isVol) ):
         st.LA_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True
-    if st.LA_Y and cur["h"]>=st.LTw_Y and cur["c"]<st.LT_Y:
+    if st.LA_Y and float(row["high"]) >= (st.LTw_Y or 999999) and float(row["close"]) < (st.LT_Y or -999999):
         st.LA_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True
-    if cU70 and st.short50AfterOk_Y and prev["isSingle"] and prev["isSingleUp"] and prev["isVol"]==False and 50 < rsi_prev < 70:
-        st.SD_Y = min(prev["o"], prev["c"]); st.SDw_Y = prev["l"]; st.SDbar_Y=i-1
+    if st.LA_Y and float(row["close"]) >= (st.LT_Y or -999999) and not prevLongConfirm_Y:
+        st.LA_Y=False; st.longUp30_Y=False; st.longInRange_Y=False; st.longYellowVolSeen_Y=False; st.longYellowReArm_Y=True; st.longYellowGreenConfirm_Y=False
+
+    # --- SARI SAT kurulum ---
+    if cU70 and st.short50AfterOk_Y and prevSingle and prevSingleUp and prevVol == False and 50 < rsi_prev < 70:
+        st.SD_Y = min(float(prev["open"]), float(prev["close"])); st.SDw_Y = float(prev["low"])
         st.SA_Y=True; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=False; st.shortInRange_Y=False; st.shortYellowRedConfirm_Y=False; st.shortYellowAbove70Vol_Y=False
-    if st.SA_Y and shortRange: st.shortInRange_Y=True
-    if st.SA_Y and rsi>70 and cur["c"]>cur["o"] and cur["isVol"]: st.shortYellowVolSeen_Y=True
-    if st.SA_Y and rsi>70 and cur["isVol"]: st.shortYellowAbove70Vol_Y=True
-    if st.SA_Y and st.shortInRange_Y and shortRange and cur["c"]<cur["o"] and (cur["isVol"] or (cur["isDouble"] and cur["v"]<=cur["vsma"])):
+    if st.SA_Y and shortRange:
+        st.shortInRange_Y=True
+    if st.SA_Y and rsi > 70 and row["close"] > row["open"] and isVol:
+        st.shortYellowVolSeen_Y=True
+    if st.SA_Y and rsi > 70 and isVol:
+        st.shortYellowAbove70Vol_Y=True
+    if st.SA_Y and st.shortInRange_Y and shortRange and row["close"] < row["open"] and (isVol or (is_double(row) and vol <= vSma)):
         st.shortYellowRedConfirm_Y=True
-    if st.SA_Y and rsi<20:
+    if st.SA_Y and rsi < 20:
         st.SA_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True
-    if st.SA_Y and st.shortInRange_Y and (cur["isGreenDouble"] or (cur["isGreenSingle"] and cur["isVol"])):
+    if st.SA_Y and st.shortInRange_Y and ( (row["close"] > row["open"] and is_double(row)) or (row["close"] > row["open"] and is_single(row) and isVol) ):
         st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True
-    if st.SA_Y and cur["l"]<=st.SDw_Y and cur["c"]>st.SD_Y:
+    if st.SA_Y and float(row["low"]) <= (st.SDw_Y or -999999) and float(row["close"]) > (st.SD_Y or 999999):
         st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True
-    if st.LA_Y and cur["c"]>cur["o"] and cur["c"]>=st.LT_Y and st.longYellowVolSeen_Y and st.longYellowBelow30Vol_Y and st.longYellowGreenConfirm_Y:
-        msg = f"🟡 YAK AL SARI Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.LTw_Y:.4f}\nHeikin Ashi ✅"
-        send_telegram(msg); print(msg, flush=True)
+    if st.SA_Y and float(row["close"]) <= (st.SD_Y or 999999) and not prevShortConfirm_Y:
+        st.SA_Y=False; st.shortInRange_Y=False; st.shortYellowVolSeen_Y=False; st.shortYellowReArm_Y=True; st.shortYellowRedConfirm_Y=False
+
+    # --- SARI tetik ---
+    if st.LA_Y and row["close"] > row["open"] and float(row["close"]) >= (st.LT_Y or -999999) and st.longYellowVolSeen_Y and st.longYellowBelow30Vol_Y and prevLongConfirm_Y:
+        key = f"ALSARI-{bar_key(ha, idx)}"
+        if key not in st.sent:
+            st.sent.add(key); send_tg(f"YAK AL SARI Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.LA_Y=False; st.longYellowVolSeen_Y=False
-        return
-    if st.SA_Y and cur["c"]<cur["o"] and cur["c"]<=st.SD_Y and st.shortYellowVolSeen_Y and st.shortYellowAbove70Vol_Y and st.shortYellowRedConfirm_Y:
-        msg = f"🟡 YAK SAT SARI Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.SDw_Y:.4f}\nHeikin Ashi ✅"
-        send_telegram(msg); print(msg, flush=True)
+    if st.SA_Y and row["close"] < row["open"] and float(row["close"]) <= (st.SD_Y or 999999) and st.shortYellowVolSeen_Y and st.shortYellowAbove70Vol_Y and prevShortConfirm_Y:
+        key = f"SATSARI-{bar_key(ha, idx)}"
+        if key not in st.sent:
+            st.sent.add(key); send_tg(f"YAK SAT SARI Geldi! {sym} Fiyat: {row['close']:.4f}")
         st.SA_Y=False; st.shortYellowVolSeen_Y=False
-        return
+
     # --- YENI SISTEM LONG ---
     if not st.newLongArmed and not st.newLongReady:
-        if cur["c"]<cur["o"] and cur["isSingle"] and cur["isVol"]:
-            st.newLongArmed=True; st.newLongBar1=i; st.newLongLow1=cur["l"]; st.newLongVol1=cur["v"]; st.newLongHasBlue=False
-    if st.newLongArmed and not st.newLongReady and i > st.newLongBar1:
-        if i - st.newLongBar1 > 20:
+        if row["close"] < row["open"] and is_single(row) and isVol:
+            st.newLongArmed=True; st.newLongBar1=idx; st.newLongLow1=float(row["low"]); st.newLongVol1=vol; st.newLongHasBlue=False
+    if st.newLongArmed and not st.newLongReady and idx > (st.newLongBar1 or -1):
+        if idx - (st.newLongBar1 or 0) > 20:
             st.newLongArmed=False
         else:
-            isMum2 = cur["c"]<cur["o"] and cur["isDouble"] and cur["isVol"] and st.newLongHasBlue and cur["l"]>st.newLongLow1 and cur["v"]<st.newLongVol1
-            if isMum2:
-                st.newLongReady=True; st.newLongBar2=i; st.newLongLow2=cur["l"]; st.newLongReadyBar=i; st.newLongArmed=False
+            isMum2Long = row["close"] < row["open"] and is_double(row) and isVol and st.newLongHasBlue and float(row["low"]) > (st.newLongLow1 or -999999) and vol < (st.newLongVol1 or 999999)
+            if isMum2Long:
+                st.newLongReady=True; st.newLongBar2=idx; st.newLongLow2=float(row["low"]); st.newLongReadyBar=idx; st.newLongArmed=False
             else:
-                if cur["c"]<cur["o"] and cur["isVol"]:
+                if row["close"] < row["open"] and isVol:
                     st.newLongArmed=False
                 else:
-                    if cur["c"]>cur["o"] and cur["isDouble"] and not cur["isVol"]:
+                    if row["close"] > row["open"] and is_double(row) and not isVol:
                         st.newLongHasBlue=True
-    if st.newLongReady and i > st.newLongReadyBar:
-        if cur["c"]<cur["o"] and cur["isVol"]:
+    if st.newLongReady and idx > (st.newLongReadyBar or -1):
+        if row["close"] < row["open"] and isVol:
             st.newLongReady=False
-        elif cur["c"]>cur["o"] and cur["isVol"]:
-            msg = f"🔵 YAK LONG Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.newLongLow2:.4f}\nHeikin Ashi ✅"
-            send_telegram(msg); print(msg, flush=True)
+        elif row["close"] > row["open"] and isVol:
+            key = f"LONG-{bar_key(ha, idx)}"
+            if key not in st.sent:
+                st.sent.add(key); send_tg(f"YAK LONG Geldi! {sym} Fiyat: {row['close']:.4f}")
             st.newLongReady=False
-            return
+
     # --- YENI SISTEM SHORT ---
     if not st.newShortArmed and not st.newShortReady:
-        if cur["c"]>cur["o"] and cur["isSingle"] and cur["isVol"]:
-            st.newShortArmed=True; st.newShortBar1=i; st.newShortHigh1=cur["h"]; st.newShortVol1=cur["v"]; st.newShortHasRed=False
-    if st.newShortArmed and not st.newShortReady and i > st.newShortBar1:
-        if i - st.newShortBar1 > 20:
+        if row["close"] > row["open"] and is_single(row) and isVol:
+            st.newShortArmed=True; st.newShortBar1=idx; st.newShortHigh1=float(row["high"]); st.newShortVol1=vol; st.newShortHasRed=False
+    if st.newShortArmed and not st.newShortReady and idx > (st.newShortBar1 or -1):
+        if idx - (st.newShortBar1 or 0) > 20:
             st.newShortArmed=False
         else:
-            isMum2S = cur["c"]>cur["o"] and cur["isDouble"] and cur["isVol"] and st.newShortHasRed and cur["h"]<st.newShortHigh1 and cur["v"]>st.newShortVol1
-            if isMum2S:
-                st.newShortReady=True; st.newShortBar2=i; st.newShortHigh2=cur["h"]; st.newShortReadyBar=i; st.newShortArmed=False
+            isMum2Short = row["close"] > row["open"] and is_double(row) and isVol and st.newShortHasRed and float(row["high"]) < (st.newShortHigh1 or 999999) and vol > (st.newShortVol1 or 0)
+            if isMum2Short:
+                st.newShortReady=True; st.newShortBar2=idx; st.newShortHigh2=float(row["high"]); st.newShortReadyBar=idx; st.newShortArmed=False
             else:
-                if cur["c"]>cur["o"] and cur["isVol"]:
+                if row["close"] > row["open"] and isVol:
                     st.newShortArmed=False
                 else:
-                    if cur["c"]<cur["o"] and cur["isDouble"] and not cur["isVol"]:
+                    if row["close"] < row["open"] and is_double(row) and not isVol:
                         st.newShortHasRed=True
-    if st.newShortReady and i > st.newShortReadyBar:
-        if cur["c"]>cur["o"] and cur["isVol"]:
+    if st.newShortReady and idx > (st.newShortReadyBar or -1):
+        if row["close"] > row["open"] and isVol:
             st.newShortReady=False
-        elif cur["c"]<cur["o"] and cur["isVol"]:
-            msg = f"🔵 YAK SHORT Geldi!\n{disp(symbol)}.P 1m\nFiyat: {cur['c']:.4f}\nKirilan Seviye: {st.newShortHigh2:.4f}\nHeikin Ashi ✅"
-            send_telegram(msg); print(msg, flush=True)
+        elif row["close"] < row["open"] and isVol:
+            key = f"SHORT-{bar_key(ha, idx)}"
+            if key not in st.sent:
+                st.sent.add(key); send_tg(f"YAK SHORT Geldi! {sym} Fiyat: {row['close']:.4f}")
             st.newShortReady=False
-            return
 
-print("Bot basladi...", flush=True)
-send_telegram("✅ YAK Bot basladi - MEXC 1m - 13 coin - ESKI + SARI + YENI LONG/SHORT\nHeikin Ashi mumu ile - YAK v123")
+def bar_key(ha, idx):
+    return str(int(ha["time"].iloc[idx]))
 
-seen = {}
-while True:
-    try:
-        for sym in COINS_MEXC:
-            try:
-                df = get_klines_mex(sym)
-                df = heikin_ashi(df)
-                key = int(df["time"].iloc[-2])  # kapanan mum
-                if seen.get(sym) == key:
-                    continue
-                seen[sym] = key
-                process_coin(sym, df)
-            except Exception as e:
-                print(f"{sym} hatasi: {e}", flush=True)
-            time.sleep(0.3)
+def loop():
+    send_tg("YAK Bot basladi... v123 - 6 sinyal - Heikin Ashi 1m MEXC - Pivot YOK")
+    while True:
+        try:
+            for s in SYMBOLS:
+                check_symbol(s)
+        except Exception as e:
+            print("Dongu hatasi:", e)
         time.sleep(10)
-    except Exception as e:
-        print("Dongu hatasi:", e, flush=True)
-        time.sleep(10)
+
+@app.route("/")
+def home():
+    return "Bot calisiyor - YAK v123 - 6 sinyal"
+
+threading.Thread(target=loop, daemon=True).start()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
